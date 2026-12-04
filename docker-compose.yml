@@ -1,0 +1,23 @@
+services:
+  dxa-server:
+    build: ./server
+    container_name: dxa-server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DXA_SECRET_KEY: ${DXA_SECRET_KEY:-change-me-in-production}
+      DXA_TOKEN_TTL: ${DXA_TOKEN_TTL:-7200}
+      DXA_CORS_ORIGINS: ${DXA_CORS_ORIGINS:-*}
+      DXA_LLM_API_BASE: ${DXA_LLM_API_BASE:-}
+      DXA_LLM_API_KEY: ${DXA_LLM_API_KEY:-}
+      DXA_LLM_MODEL: ${DXA_LLM_MODEL:-gpt-4o-mini}
+      DXA_ASR_API_BASE: ${DXA_ASR_API_BASE:-}
+      DXA_ASR_API_KEY: ${DXA_ASR_API_KEY:-}
+      DXA_TTS_API_BASE: ${DXA_TTS_API_BASE:-}
+      DXA_TTS_API_KEY: ${DXA_TTS_API_KEY:-}
+    volumes:
+      - dxa-data:/app/data
+
+volumes:
+  dxa-data: {}
