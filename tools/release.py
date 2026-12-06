@@ -165,9 +165,10 @@ def changelog_body(version: str) -> str:
     body = ""
     if path.exists():
         text = path.read_text(encoding="utf-8")
-        hit = re.search(rf"^## v{re.escape(version)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+        # 小节标题形如 "## v1.5.0（2026-12-06）"，标题后到下一个 "## " 之前即为该版本说明
+        hit = re.search(rf"^## v{re.escape(version)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
         if hit:
-            body = hit.group(1).strip()
+            body = hit.group(1).strip().rstrip("-").strip()
     head = f"## DXA v{version}\n\n"
     install = (
         "\n\n---\n\n"
