@@ -114,7 +114,7 @@ services:
 
     environment:
       # ── 必改：令牌签名与凭证加密密钥（openssl rand -hex 32 生成，改完别再改）──
-      DXA_SECRET_KEY: "change-me-to-a-random-32-bytes-hex"
+      DXA_SECRET_KEY: ""          # 留空自动生成随机密钥，建议改成 openssl rand -hex 32
       DXA_VERSION: "1.5.1"
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
@@ -281,8 +281,8 @@ client\run_client.bat
 
 部署时请做到：
 
-1. **换掉签名密钥**：`openssl rand -hex 32` 生成后填入 `DXA_SECRET_KEY`（不填则自动随机生成，
-   但多副本部署时各副本会各自生成，导致令牌互不认可）。
+1. **签名密钥**：留空会在首次启动时自动生成随机密钥并存入 `data/secret.key`；若要多副本部署或
+   希望自行管理，用 `openssl rand -hex 32` 生成后填入 `DXA_SECRET_KEY`（各副本必须一致）。
 2. **不要开短信开发模式**：`DXA_SMS_DEV_MODE` 默认 `0`，开启等于任何人都能拿到验证码冒用手机号。
 3. **先注册管理员**：数据库为空时第一个注册的账号即管理员；`DXA_ADMIN_USER` 指定的名字
    只在初始化阶段可注册，之后注册一律 403。

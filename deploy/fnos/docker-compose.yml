@@ -24,7 +24,7 @@ services:
       # ── 必改：令牌签名与凭证加密密钥 ──────────────────────────────────
       # 任意随机长字符串，NAS 上可用 openssl rand -hex 32 生成。
       # 部署后不要再改，否则已登录账号会全部失效。
-      DXA_SECRET_KEY: "change-me-to-a-random-32-bytes-hex"
+      DXA_SECRET_KEY: ""
 
       DXA_VERSION: "1.5.1"
       DXA_TOKEN_TTL: "7200"

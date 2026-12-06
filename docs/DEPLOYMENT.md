@@ -6,7 +6,7 @@
 
 ```bash
 cd DXA
-# docker-compose.yml 已内联全部参数，不需要 .env；建议把 DXA_SECRET_KEY 换成随机串
+# docker-compose.yml 已内联全部参数，不需要 .env；DXA_SECRET_KEY 可留空，首次启动自动生成
 docker compose up -d
 curl http://127.0.0.1:8000/healthz
 # {"status":"ok","service":"dxa-server","version":"1.5.1","uptime_seconds":3}
