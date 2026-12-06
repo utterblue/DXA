@@ -8,7 +8,7 @@ Docker 服务端负责鉴权、意图识别、天气时间提醒等工具调用�
 - **服务端**：一条 `docker compose up -d` 起服务，**compose 自包含，不需要 `.env`**
 - **语音**：语音合成零配置可用（内置免费 Edge 语音）；语音识别填一个免费云接口即可
 
-> 当前版本 **v1.5.0**｜镜像 `utterblueme/dxa-server:v1.5.0`（约 180 MB）｜客户端 `DXA-Windows-Client-v1.5.0.zip`
+> 当前版本 **v1.5.1**｜镜像 `utterblueme/dxa-server:v1.5.1`（约 180 MB）｜客户端 `DXA-Windows-Client-v1.5.1.zip`
 >
 > 需求依据 [`docs/软件开发任务书.md`](docs/软件开发任务书.md)，逐条实现情况见 [`docs/需求实现对照.md`](docs/需求实现对照.md)。
 
@@ -103,7 +103,7 @@ Web 控制台（浏览器打开 `http://<服务器IP>:8000/`，飞牛等 NAS 部
 ```yaml
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.5.0
+    image: utterblueme/dxa-server:v1.5.1
     container_name: dxa-server
     restart: unless-stopped
 
@@ -115,7 +115,7 @@ services:
     environment:
       # ── 必改：令牌签名与凭证加密密钥（openssl rand -hex 32 生成，改完别再改）──
       DXA_SECRET_KEY: "change-me-to-a-random-32-bytes-hex"
-      DXA_VERSION: "1.5.0"
+      DXA_VERSION: "1.5.1"
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
       DXA_CORS_ORIGINS: "*"
@@ -167,7 +167,7 @@ volumes:
 ```bash
 docker compose up -d
 docker compose ps                       # dxa-server 状态应为 Up (healthy)
-curl http://127.0.0.1:8000/healthz      # {"status":"ok","service":"dxa-server","version":"1.5.0",...}
+curl http://127.0.0.1:8000/healthz      # {"status":"ok","service":"dxa-server","version":"1.5.1",...}
 ```
 
 浏览器打开 `http://<服务器IP>:8000/` 就是登录页。
@@ -190,9 +190,9 @@ docker run -d --name dxa-server \
   --restart unless-stopped \
   -p 8000:8000 \
   -e DXA_SECRET_KEY="$(openssl rand -hex 32)" \
-  -e DXA_VERSION=1.5.0 \
+  -e DXA_VERSION=1.5.1 \
   -v dxa-data:/app/data \
-  utterblueme/dxa-server:v1.5.0
+  utterblueme/dxa-server:v1.5.1
 ```
 
 长期使用建议还是用 compose：升级、改参数、看健康状态都更省事。
@@ -229,14 +229,14 @@ docker build -t dxa-server:local ./server
 ## 安装 Windows 客户端
 
 1. 打开 [Releases](https://github.com/utterblue/DXA/releases)，下载最新版本的
-   `DXA-Windows-Client-v1.5.0.zip`。
+   `DXA-Windows-Client-v1.5.1.zip`。
 2. 解压到任意目录（建议不要放 `C:\Program Files`，避免权限问题），双击 `DXA-Client.exe`。
    首次运行若提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。
 3. 登录页填服务端地址、账号、密码；没有账号点「注册」。
 4. 首次登录会引导配置：所在城市（省/市/县区，可拼音搜索）、常用地点、语言、音色、唤醒词、快捷键。
 5. 之后点麦克风按钮或按快捷键说话；关闭窗口会缩到托盘，托盘菜单可显示/退出。
 
-校验值（v1.5.0）：`DXA-Client.exe` MD5 `83a41bab375dd1ca56c3c07398d8e014`，压缩包约 19 MB。
+校验值（v1.5.1）：`DXA-Client.exe` MD5 `83a41bab375dd1ca56c3c07398d8e014`，压缩包约 19 MB。
 
 源码运行客户端（需 Python 3.10+，图形桌面）：
 
@@ -253,24 +253,42 @@ client\run_client.bat
 
 | 变量 | 默认 | 用途 |
 |---|---|---|
-| `DXA_SECRET_KEY` | 无（必填） | 令牌签名与凭证加密，**改了就要求所有账号重新登录** |
-| `DXA_VERSION` | `1.5.0` | 版本号，`/healthz` 会回显 |
+| `DXA_SECRET_KEY` | 自动生成 | 令牌签名与凭证加密；未设置时自动生成随机值存入 `data/secret.key`。**改了就要求所有账号重新登录** |
+| `DXA_VERSION` | `1.5.1` | 版本号，`/healthz` 会回显 |
 | `DXA_TOKEN_TTL` | `7200` | 登录令牌有效期（秒） |
-| `DXA_ADMIN_USER` | `admin` | 运维接口管理员账号名 |
+| `DXA_ADMIN_USER` | `admin` | 运维接口管理员账号名；该名字只能在初始化（库中无账号）时注册，防止被抢注 |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，对外开放时建议收紧 |
 | `DXA_LLM_API_BASE/KEY/MODEL` | 空 | OpenAI 兼容大模型，开放问答与翻译 |
 | `DXA_LLM_TIMEOUT/RETRIES` | `20` / `2` | 大模型超时与重试 |
 | `DXA_ASR_API_BASE/KEY/MODEL` | 空 | 语音识别（兼容 OpenAI `/audio/transcriptions`） |
 | `DXA_TTS_API_BASE/KEY/MODEL/VOICE` | 空 | 语音合成（兼容 OpenAI `/audio/speech`） |
 | `DXA_TTS_EDGE_FALLBACK` | `1` | 第三方 TTS 不可用时回落内置 Edge 语音；设 `0` 关闭 |
-| `DXA_SMS_PROVIDER/API_KEY` | 空 | 短信网关，未配置时走开发模式 |
-| `DXA_SMS_DEV_MODE` | `1` | 开发模式：验证码直接随接口返回 |
+| `DXA_SMS_PROVIDER/API_KEY` | 空 | 短信网关；未配置且未开开发模式时短信接口返回 503 |
+| `DXA_SMS_DEV_MODE` | `0` | 开发模式：验证码直接随接口返回。**等同免密登录，仅本机自测时开** |
 | `DXA_SMS_CODE_TTL` | `300` | 验证码有效期（秒） |
 | `DXA_TRAFFIC_API/API_KEY` | 空 | 路况网关，未配置时按高峰规则估算 |
 | `DXA_DATA_DIR` | `/app/data` | 容器内数据目录，一般不用改 |
 
 密钥只存在服务端（环境变量或加密落库），客户端拿不到任何密钥，只能读到
 `llm/asr/tts/sms/traffic` 的能力布尔值。
+
+### 安全与脱敏
+
+本仓库（含全部 Git 历史）**不含任何真实密钥**：没有 `.env`、私钥/证书、SSH 密钥、
+云服务 AccessKey、数据库备份、用户数据或运行日志；示例里的 `sk-xxx`、`example.com`、
+`192.168.1.10` 均为占位值。客户端不含服务端密钥，只持有用户自己的登录令牌（存于
+`~/.dxa/client.json`，可随时退出登录清除）。
+
+部署时请做到：
+
+1. **换掉签名密钥**：`openssl rand -hex 32` 生成后填入 `DXA_SECRET_KEY`（不填则自动随机生成，
+   但多副本部署时各副本会各自生成，导致令牌互不认可）。
+2. **不要开短信开发模式**：`DXA_SMS_DEV_MODE` 默认 `0`，开启等于任何人都能拿到验证码冒用手机号。
+3. **先注册管理员**：数据库为空时第一个注册的账号即管理员；`DXA_ADMIN_USER` 指定的名字
+   只在初始化阶段可注册，之后注册一律 403。
+4. **公网暴露前**：收紧 `DXA_CORS_ORIGINS`、前置 HTTPS 反向代理、限制 `8000/18000` 端口来源；
+   控制台「系统配置」写入的第三方 Key 用 `SECRET_KEY` 加密落库，务必先设好再录密钥。
+5. **备份只备份 `data/`**：库里含账号口令哈希与加密后的第三方密钥，不要把备份提交到代码仓库。
 
 ### 系统配置页（推荐入口）
 
@@ -281,7 +299,7 @@ client\run_client.bat
 | 大模型 | 开放问答、翻译，兼容 OpenAI Chat Completions | 只用内置规则回答，不联网 |
 | 语音识别 | 录音转文字 | 客户端提示未配置，只能文字输入 |
 | 语音合成 | 回答转语音 | 自动使用内置免费 Edge 语音 |
-| 短信验证码 | 手机号登录的真实网关 | 开发模式验证码直接返回 |
+| 短信验证码 | 手机号登录的真实网关 | 接口返回 503；需本地自测时显式设 `DXA_SMS_DEV_MODE=1` |
 | 路况数据 | 城市 + 道路 JSON 网关 | 按工作日高峰估算 |
 | Home Assistant | 接入真实智能设备 | 只显示内置演示设备 |
 | 设备 | 演示设备开关与同步 | — |

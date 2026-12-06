@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -9,11 +10,42 @@ DATA_DIR = Path(os.getenv("DXA_DATA_DIR", str(BASE_DIR / "data")))
 DATABASE_PATH = DATA_DIR / "dxa.db"
 CACHE_DIR = DATA_DIR / "cache"
 
-SECRET_KEY = os.getenv("DXA_SECRET_KEY", "dxa-dev-secret-change-me")
+
+def _load_secret_key(data_dir: Path = DATA_DIR) -> str:
+    """读取 DXA_SECRET_KEY。
+
+    未配置时生成随机密钥并落盘（data/secret.key），绝不在代码里留存固定默认值：
+    公开仓库中的常量一旦被用作签名密钥，任何人都能伪造登录令牌。
+    """
+    env_value = (os.getenv("DXA_SECRET_KEY") or "").strip()
+    if env_value:
+        return env_value
+    key_path = data_dir / "secret.key"
+    try:
+        saved = key_path.read_text(encoding="utf-8").strip()
+        if saved:
+            return saved
+    except OSError:
+        pass
+    generated = secrets.token_urlsafe(48)
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        key_path.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+        print(f"[dxa] 未设置 DXA_SECRET_KEY，已生成随机密钥并保存到 {key_path}", flush=True)
+    except OSError as exc:
+        print(f"[dxa] 无法写入 {key_path}（{exc}），本次使用临时随机密钥，重启后令牌将失效", flush=True)
+    return generated
+
+
+SECRET_KEY = _load_secret_key()
 ACCESS_TOKEN_TTL = int(os.getenv("DXA_TOKEN_TTL", "7200"))
 CORS_ORIGINS = [o.strip() for o in os.getenv("DXA_CORS_ORIGINS", "*").split(",") if o.strip()]
 
-APP_VERSION = os.getenv("DXA_VERSION", "1.5.0")
+APP_VERSION = os.getenv("DXA_VERSION", "1.5.1")
 ADMIN_USERNAME = os.getenv("DXA_ADMIN_USER", "admin")
 
 GEO_API = "https://geocoding-api.open-meteo.com/v1/search"
@@ -38,10 +70,12 @@ TTS_VOICE = os.getenv("DXA_TTS_VOICE", "zh-CN-XiaoxiaoNeural")
 # 未配置 TTS 供应商时是否使用内置 Edge 语音（免费、无需 Key，需能访问微软语音服务）
 TTS_EDGE_FALLBACK = os.getenv("DXA_TTS_EDGE_FALLBACK", "1") != "0"
 
-# 短信验证码：未配置真实短信网关时，开发模式会把验证码写入服务端日志并随接口返回
+# 短信验证码：未接入真实短信网关时，只有显式开启 DXA_SMS_DEV_MODE=1 才会把验证码
+# 写入服务端日志并随接口返回。默认关闭——否则任何人都能拿到验证码并冒用手机号登录。
+# 仅供本机联调，公网部署务必保持关闭并配置真实短信网关。
 SMS_PROVIDER = os.getenv("DXA_SMS_PROVIDER", "").rstrip("/")
 SMS_API_KEY = os.getenv("DXA_SMS_API_KEY", "")
-SMS_DEV_MODE = os.getenv("DXA_SMS_DEV_MODE", "1") == "1"
+SMS_DEV_MODE = os.getenv("DXA_SMS_DEV_MODE", "0") == "1"
 SMS_CODE_TTL = int(os.getenv("DXA_SMS_CODE_TTL", "300"))
 
 # 路况查询（可选，高德/百度等兼容 JSON 网关）；未配置时按规则给出提示

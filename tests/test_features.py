@@ -8,6 +8,7 @@ os.environ.setdefault("DXA_DATA_DIR", tempfile.mkdtemp(prefix="dxa-test-"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from server.app import config
 from server.app.db import init_db  # noqa: E402
 from server.app.main import app  # noqa: E402
 
@@ -47,22 +48,31 @@ def test_console_page_has_config_sections() -> None:
 
 
 def test_sms_login_flow() -> None:
+    from server.app import settings
+
     phone = "13900001111"
-    resp = client.post("/api/v1/auth/sms/send", json={"phone": phone, "purpose": "login"})
-    assert resp.status_code == 200, resp.text
-    code = resp.json().get("dev_code")
-    assert code and len(code) == 6
+    # 1.5.1 起开发模式默认关闭，这里显式开启以便验证验证码流程
+    settings.save("sms", {"dev_mode": True})
+    settings.reset_cache()
+    try:
+        resp = client.post("/api/v1/auth/sms/send", json={"phone": phone, "purpose": "login"})
+        assert resp.status_code == 200, resp.text
+        code = resp.json().get("dev_code")
+        assert code and len(code) == 6
 
-    resp = client.post("/api/v1/auth/sms/login", json={"phone": phone, "code": "000000x"})
-    assert resp.status_code == 400
+        resp = client.post("/api/v1/auth/sms/login", json={"phone": phone, "code": "000000x"})
+        assert resp.status_code == 400
 
-    resp = client.post("/api/v1/auth/sms/login", json={"phone": phone, "code": code})
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["user"]["phone"].endswith(phone[-4:])
+        resp = client.post("/api/v1/auth/sms/login", json={"phone": phone, "code": code})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["user"]["phone"].endswith(phone[-4:])
 
-    # 验证码一次性使用
-    resp = client.post("/api/v1/auth/sms/login", json={"phone": phone, "code": code})
-    assert resp.status_code == 400
+        # 验证码一次性使用
+        resp = client.post("/api/v1/auth/sms/login", json={"phone": phone, "code": code})
+        assert resp.status_code == 400
+    finally:
+        settings.save("sms", {"dev_mode": False})
+        settings.reset_cache()
 
 
 def test_profile_extended_fields() -> None:
@@ -272,8 +282,11 @@ def test_history_and_export() -> None:
     assert resp.json()["deleted"] >= 1
 
 
-def test_ops_endpoints() -> None:
-    headers = make_user("admin")["headers"]
+def test_ops_endpoints(monkeypatch) -> None:
+    # 管理员保留名已不可抢注，这里注册普通账号后临时把它视作管理员
+    account = make_user("opsowner")
+    monkeypatch.setattr(config, "ADMIN_USERNAME", "opsowner")
+    headers = account["headers"]
     resp = client.get("/api/v1/admin/overview", headers=headers)
     assert resp.status_code == 200, resp.text
     assert "users" in resp.json()

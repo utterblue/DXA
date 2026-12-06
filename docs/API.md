@@ -1,4 +1,4 @@
-# DXA 服务端接口说明（v1.5.0）
+# DXA 服务端接口说明（v1.5.1）
 
 - 基地址：`http://<host>:<port>`
 - 认证：除 `auth/*`、`/healthz` 外均需请求头 `Authorization: Bearer <access_token>`
@@ -12,7 +12,7 @@
 |------|------|--------|------|
 | POST | `/api/v1/auth/register` | `{username, password, confirm_password?, phone?}` | 注册并返回令牌；两次密码需一致 |
 | POST | `/api/v1/auth/login` | `{username, password}` | 账号或手机号 + 密码登录 |
-| POST | `/api/v1/auth/sms/send` | `{phone, purpose}` | 发送验证码；开发模式返回 `dev_code` |
+| POST | `/api/v1/auth/sms/send` | `{phone, purpose}` | 发送验证码；仅 `DXA_SMS_DEV_MODE=1` 时返回 `dev_code`，否则未配网关返回 503 |
 | POST | `/api/v1/auth/sms/login` | `{phone, code}` | 验证码登录，手机号不存在时自动建号 |
 | POST | `/api/v1/auth/refresh` | `{refresh_token}` | 刷新访问令牌（旧刷新令牌立即失效） |
 | POST | `/api/v1/auth/logout` | `{refresh_token}` | 注销刷新令牌 |

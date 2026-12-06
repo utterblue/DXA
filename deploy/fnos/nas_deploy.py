@@ -3,7 +3,7 @@
 用法：
     python nas_deploy.py <host> <user> <password> [远端目录]
 
-默认远端目录 /vol1/1000/docker/DXA。脚本行为：
+默认远端目录 /vol1/<用户目录>/docker/DXA。脚本行为：
   1. 以 sudo 读取现有 dxa-server 容器的 compose 项目名与工作目录；
   2. 备份原 docker-compose.yml，写入指定版本（保留 .env 与 ./data，账号数据不丢）；
   3. docker compose pull + up -d --force-recreate；
@@ -24,12 +24,12 @@ from pathlib import Path
 
 import paramiko
 
-IMAGE = "utterblueme/dxa-server:v1.5.0"
+IMAGE = "utterblueme/dxa-server:v1.5.1"
 CONTAINER = "dxa-server"
 HOST_PORT = "18000"
 LOCAL_ENV = Path(__file__).with_name(".env")
 
-COMPOSE = """# 飞牛 fnOS 部署 DXA 服务端 v1.5.0（含 Web 控制台）
+COMPOSE = """# 飞牛 fnOS 部署 DXA 服务端 v1.5.1（含 Web 控制台）
 # 由 nas_deploy.py 于 {stamp} 生成，原文件已备份为 docker-compose.yml.bak-{stamp}
 # 自包含配置：密钥与第三方参数已内联，不再依赖同目录的 .env。
 
@@ -120,7 +120,7 @@ def main() -> int:
         print(__doc__)
         return 2
     host, user, password = sys.argv[1:4]
-    remote = sys.argv[4] if len(sys.argv) > 4 else "/vol1/1000/docker/DXA"
+    remote = sys.argv[4] if len(sys.argv) > 4 else "/vol1/<用户目录>/docker/DXA"
     stamp = time.strftime("%Y%m%d-%H%M%S")
 
     nas = Nas(host, user, password)
@@ -142,12 +142,12 @@ def main() -> int:
     for key, value in remote_env.items():
         env.setdefault(key, value)
     env.setdefault("DXA_SECRET_KEY", secrets.token_urlsafe(32))
-    env["DXA_VERSION"] = "1.5.0"
+    env["DXA_VERSION"] = "1.5.1"
     env.setdefault("DXA_TOKEN_TTL", "7200")
     env.setdefault("DXA_CORS_ORIGINS", "*")
 
     nas.write(compose_path, render_compose(env, stamp))
-    print("已写入 v1.5.0 自包含 compose（密钥内联，不再依赖 .env）")
+    print("已写入 v1.5.1 自包含 compose（密钥内联，不再依赖 .env）")
     # 仍保留远端 .env，便于下次升级读取同一密钥；compose 已不再引用它
     nas.write(f"{remote}/.env", "".join(f"{k}={v}\n" for k, v in env.items()))
 
@@ -155,7 +155,7 @@ def main() -> int:
     print("\n--- pull ---")
     pull = nas.sudo(f"docker compose -f {compose_path} --project-directory {remote} {proj} pull 2>&1 | tail -8")
     print(pull)
-    if "v1.5.0" not in pull and "Pulled" not in pull and "up to date" not in pull.lower():
+    if "v1.5.1" not in pull and "Pulled" not in pull and "up to date" not in pull.lower():
         print("! 拉取可能失败，检查 NAS 到 Docker Hub 的网络")
     print("\n--- up ---")
     print(nas.sudo(f"docker compose -f {compose_path} --project-directory {remote} {proj} up -d --force-recreate 2>&1 | tail -10"))

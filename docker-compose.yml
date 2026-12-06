@@ -11,7 +11,7 @@
 
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.5.0
+    image: utterblueme/dxa-server:v1.5.1
     container_name: dxa-server
     restart: unless-stopped
 
@@ -27,7 +27,7 @@ services:
       DXA_SECRET_KEY: "change-me-to-a-random-32-bytes-hex"
 
       # ── 基础配置 ─────────────────────────────────────────────────────────
-      DXA_VERSION: "1.5.0"
+      DXA_VERSION: "1.5.1"
       DXA_TOKEN_TTL: "7200"          # 登录令牌有效期（秒）
       DXA_ADMIN_USER: "admin"        # 运维接口管理员账号名（首个注册账号亦可视作管理员）
 
@@ -56,10 +56,11 @@ services:
       DXA_LLM_RETRIES: "2"
 
       # ── 短信验证码 / 路况（可选）─────────────────────────────────────────
-      # 不配短信网关时开发模式把验证码直接返回给页面，便于自测。
+      # 开发模式会把验证码直接返回给调用方，等同于任何人可冒用手机号登录；
+      # 默认关闭，仅本机自测时临时改成 "1"，公网部署请接入真实短信网关。
       DXA_SMS_PROVIDER: ""
       DXA_SMS_API_KEY: ""
-      DXA_SMS_DEV_MODE: "1"
+      DXA_SMS_DEV_MODE: "0"
       DXA_TRAFFIC_API: ""
       DXA_TRAFFIC_API_KEY: ""
 

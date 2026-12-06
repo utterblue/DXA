@@ -50,7 +50,7 @@ except Exception:  # noqa: BLE001
     pystray = None
     Image = ImageDraw = None
 
-CLIENT_VERSION = "1.5.0"
+CLIENT_VERSION = "1.5.1"
 ACCENT = "#2563eb"
 MUTED = "#6b7280"
 BG = "#f4f6fb"

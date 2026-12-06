@@ -6,6 +6,12 @@ __pycache__/
 venv/
 .env
 server/data/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secret.key
 *.db
 *.log
 .DS_Store

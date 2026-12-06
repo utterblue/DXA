@@ -135,10 +135,11 @@ def admin():
 
     original = config.ADMIN_USERNAME
     name = "cfg_" + secrets.token_hex(3)
-    config.ADMIN_USERNAME = name
+    # 保留名（默认 admin）不可抢注，先注册普通账号，再把它临时视作管理员
     resp = client.post("/api/v1/auth/register",
                        json={"username": name, "password": "secret123", "confirm_password": "secret123"})
     assert resp.status_code == 200, resp.text
+    config.ADMIN_USERNAME = name
     token = resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
     user_id = resp.json()["user"]["id"]

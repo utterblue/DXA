@@ -1,4 +1,4 @@
-# DXA 部署与运行指南（v1.5.0）
+# DXA 部署与运行指南（v1.5.1）
 
 ## 1. 服务端
 
@@ -6,10 +6,10 @@
 
 ```bash
 cd DXA
-# docker-compose.yml 已内联全部参数，不需要 .env；只需把 DXA_SECRET_KEY 改成随机串
+# docker-compose.yml 已内联全部参数，不需要 .env；建议把 DXA_SECRET_KEY 换成随机串
 docker compose up -d
 curl http://127.0.0.1:8000/healthz
-# {"status":"ok","service":"dxa-server","version":"1.5.0","uptime_seconds":3}
+# {"status":"ok","service":"dxa-server","version":"1.5.1","uptime_seconds":3}
 ```
 
 数据卷 `dxa-data` 持久化 `/app/data`（SQLite 数据库与 TTS/ASR 缓存）。
@@ -24,16 +24,16 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 ```bash
 docker run -d --name dxa-server -p 8000:8000 \
-  -e DXA_SECRET_KEY=change-me-in-production \
+  -e DXA_SECRET_KEY="$(openssl rand -hex 32)" \
   -e DXA_TOKEN_TTL=7200 \
   -v dxa-data:/app/data \
   --restart unless-stopped \
-  utterblueme/dxa-server:v1.5.0
+  utterblueme/dxa-server:v1.5.1
 ```
 
 镜像标签：
 
-- `utterblueme/dxa-server:v1.5.0`（固定版本，推荐生产使用）
+- `utterblueme/dxa-server:v1.5.1`（固定版本，推荐生产使用）
 - `utterblueme/dxa-server:latest`
 
 镜像体积约 180MB：v1.4.0 移除了 faster-whisper 与本地模型（此前约 600MB），
@@ -42,12 +42,12 @@ docker run -d --name dxa-server -p 8000:8000 \
 
 ### 1.3 飞牛 fnOS
 
-推荐目录 `/vol1/1000/docker/DXA`（飞牛「Docker」文件夹下按项目名建子目录）。
+推荐目录 `/vol1/<用户目录>/docker/DXA`（飞牛「Docker」文件夹下按项目名建子目录）。
 
 **方式一：SSH 一键部署/升级（推荐）**
 
 ```bash
-python deploy/fnos/nas_deploy.py <NAS_IP> <SSH用户> <SSH密码> /vol1/1000/docker/DXA
+python deploy/fnos/nas_deploy.py <NAS_IP> <SSH用户> <SSH密码> /vol1/<用户目录>/docker/DXA
 ```
 
 脚本会：读取现有 compose 项目 → 备份旧 `docker-compose.yml` → 写入当前版本的**自包含** compose
@@ -58,8 +58,8 @@ python deploy/fnos/nas_deploy.py <NAS_IP> <SSH用户> <SSH密码> /vol1/1000/doc
 
 **方式二：飞牛图形界面**
 
-1. 飞牛「Docker」→「项目」→ 选中已有 DXA 项目 →「重新部署」，或新建项目指向 `/vol1/1000/docker/DXA`
-2. 把 `deploy/fnos/docker-compose.yml` 内容粘贴进去（自包含，**不需要 `.env`**，只需改 `DXA_SECRET_KEY`）
+1. 飞牛「Docker」→「项目」→ 选中已有 DXA 项目 →「重新部署」，或新建项目指向 `/vol1/<用户目录>/docker/DXA`
+2. 把 `deploy/fnos/docker-compose.yml` 内容粘贴进去（自包含，**不需要 `.env`**；建议先改 `DXA_SECRET_KEY`，不填写也会自动生成随机密钥）
 3. 部署后访问 `http://<NAS_IP>:18000/`
 
 **升级已有部署时务必重建**：只重启不会换镜像，必须 `pull` + `--force-recreate`（图形界面里点「重新部署」）。
@@ -82,11 +82,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `DXA_SECRET_KEY` | 开发默认值 | **生产必填**，令牌签名与设备凭证加密 |
+| `DXA_SECRET_KEY` | 自动随机生成 | 令牌签名与设备凭证加密。未设置时随机生成并存入 `data/secret.key`；建议显式指定，多副本部署必须一致 |
 | `DXA_TOKEN_TTL` | 7200 | 访问令牌有效期（秒） |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，生产建议改成具体域名 |
 | `DXA_DATA_DIR` | `/app/data` | 数据目录（SQLite、缓存） |
-| `DXA_VERSION` | 1.5.0 | 健康检查与能力接口返回的版本号 |
+| `DXA_VERSION` | 1.5.1 | 健康检查与能力接口返回的版本号 |
 | `DXA_ADMIN_USER` | admin | 运维接口管理员账号名（首个注册账号也视为管理员） |
 | `DXA_LLM_API_BASE/KEY/MODEL` | 空 / gpt-4o-mini | OpenAI 兼容大模型 |
 | `DXA_LLM_TIMEOUT/RETRIES` | 20 / 2 | 大模型超时与重试次数 |
@@ -94,7 +94,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 | `DXA_TTS_API_BASE/KEY/MODEL/VOICE` | 空 / 空 / 空 / zh-CN-XiaoxiaoNeural | 语音合成；地址与 Key 都为空时用内置免费 Edge 语音 |
 | `DXA_TTS_EDGE_FALLBACK` | 1 | 设 `0` 关闭内置 Edge 语音，只允许第三方接口 |
 | `DXA_SMS_PROVIDER/API_KEY` | 空 | 短信网关（POST JSON `{phone, code, text}`） |
-| `DXA_SMS_DEV_MODE` | 1 | 开发模式：验证码直接返回并写日志 |
+| `DXA_SMS_DEV_MODE` | 0 | 开发模式：验证码直接返回并写日志。**等同免密登录**，仅本机自测开启 |
 | `DXA_SMS_CODE_TTL` | 300 | 验证码有效期（秒） |
 | `DXA_TRAFFIC_API/API_KEY` | 空 | 路况网关；为空时按高峰规则估算 |
 
@@ -104,7 +104,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 ### 3.1 安装包
 
-从 [GitHub Releases](https://github.com/utterblue/DXA/releases) 下载最新 `DXA-Windows-Client-v1.5.0.zip`，内含：
+从 [GitHub Releases](https://github.com/utterblue/DXA/releases) 下载最新 `DXA-Windows-Client-v1.5.1.zip`，内含：
 
 - `DXA-Client.exe`：内置 Python 运行时、Tkinter、sounddevice、keyboard、pystray/Pillow
 - `使用说明.txt`
@@ -167,8 +167,8 @@ SQLite 表结构变更通过 `db.py` 中的幂等迁移自动补齐列，不会�
 |------|------|
 | 浏览器打不开主页 | 确认端口映射：`docker ps` 看 `0.0.0.0:18000->8000/tcp` |
 | 客户端 `WinError 10061` | 服务端地址端口与映射不一致，或服务端未启动 |
-| 客户端 `No module named 'tkinter'` | 使用了旧 exe，改用 v1.5.0 发布包内 exe |
+| 客户端 `No module named 'tkinter'` | 使用了旧 exe，改用 v1.5.1 发布包内 exe |
 | 语音识别 503 | 服务端未配置 ASR；可先用文字输入 |
 | 没有声音播报 | 未配置 TTS（客户端会提示仅显示文字），或处于免打扰时段 |
 | 设备控制 403 | 未完成设备授权，去“设备授权”绑定 |
-| 手机验证码没收到 | 未接短信网关时使用开发模式，验证码会显示在登录窗口提示里 |
+| 手机验证码没收到 | 未接短信网关时短信接口返回 503；本机自测可临时设 `DXA_SMS_DEV_MODE=1`，验证码会随接口返回 |

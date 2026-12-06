@@ -78,6 +78,12 @@ def register(body: RegisterRequest):
     with get_conn() as conn:
         if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
             raise HTTPException(409, "账号已存在")
+        # 管理员名（DXA_ADMIN_USER，默认 admin）等同于运维权限，只允许在初始化时
+        # （库中还没有任何账号）由部署者自己注册；否则任何人都能注册该名字拿到管理员权限。
+        if username.lower() == config.ADMIN_USERNAME.strip().lower():
+            others = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+            if others:
+                raise HTTPException(403, "该用户名为系统保留，请更换账号名")
         if phone and conn.execute("SELECT 1 FROM users WHERE phone=?", (phone,)).fetchone():
             raise HTTPException(409, "该手机号已注册")
         user_id = uuid.uuid4().hex

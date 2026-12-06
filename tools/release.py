@@ -175,8 +175,8 @@ def changelog_body(version: str) -> str:
         "### 下载与安装\n\n"
         f"- **Windows 客户端**：`DXA-Windows-Client-v{version}.zip`（解压后双击 `DXA-Client.exe`）\n"
         "- **服务端（Docker）**：`docker compose up -d`，镜像 `utterblueme/dxa-server:v{ver}`\n"
-        "- **Compose 文件**：本附件 `docker-compose.yml` 为自包含配置，不需要 `.env`，"
-        "改掉 `DXA_SECRET_KEY` 即可启动。\n"
+        "- **Compose 文件**：本附件 `docker-compose.yml` 为自包含配置，不需要 `.env`；"
+        "建议改掉 `DXA_SECRET_KEY`（不填也会自动生成随机密钥并持久化到 `data/secret.key`）。\n"
     ).format(version=version, ver=version)
     return head + (body or "该版本暂无详细变更说明。") + install
 
