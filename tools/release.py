@@ -1,0 +1,295 @@
+#!/usr/bin/env python
+"""DXA 一键发布：构建客户端 → 打包 → 提交并打标签 → 创建 GitHub Release 并上传资产。
+
+以后更新代码，只需改好代码、确认版本号，然后执行一次：
+
+    python tools/release.py --version 1.5.1
+
+它会自动完成：
+  1. 用 PyInstaller 重新打包 client（可 --skip-build 复用现成 exe）
+  2. 生成 output/release/DXA-Windows-Client-v<版本>.zip
+  3. git add -A / commit（可 --no-commit 跳过）
+  4. 打标签 v<版本> 并推送 main 与标签（可 --no-push 跳过）
+  5. 创建（或更新）GitHub Release，并把 zip 作为资产上传（同名资产自动覆盖）
+  6. 同时把 docker-compose.yml 作为资产上传，便于离线取用
+
+GitHub 令牌来源：环境变量 GITHUB_TOKEN / GH_TOKEN，缺省时读取本机 git 凭据
+（git credential fill，Windows 凭据管理器里已保存过 push 密码即可）。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+API = "https://api.github.com"
+UPLOAD_API = "https://uploads.github.com"
+
+README_TEMPLATE = """DXA Windows 客户端 v{version}
+================================
+
+1. 解压本压缩包到任意目录（建议不要放在 C:\\Program Files，避免权限问题）。
+2. 双击 DXA-Client.exe 启动。首次运行如出现「Windows 已保护你的电脑」，
+   点「更多信息」→「仍要运行」。
+3. 在登录页填写服务端地址（例如 http://192.168.1.10:8000）、账号与密码。
+   没有账号时点「注册」，密码需输入两次。
+4. 首次登录会引导配置：所在城市（省 → 市 → 县区，可输入拼音或首字母搜索）、
+   常用地点、语言、音色、唤醒词、快捷键。快捷键点击输入框后直接按下组合键即可录制。
+5. 之后点麦克风按钮或按快捷键说话；鼠标悬停托盘图标可显示/隐藏窗口。
+
+说明：
+- 语音识别依赖服务端配置（Web 控制台「系统配置 → 语音识别」），未配置时可用文字输入。
+- 语音合成开箱即用（服务端内置免费 Edge 语音）。
+- 配置保存在 %USERPROFILE%\\.dxa\\client.json，删除该文件可恢复初始状态。
+
+版本：v{version}    构建时间：{built}
+"""
+
+
+# --------------------------------------------------------------------------- #
+# 基础工具
+# --------------------------------------------------------------------------- #
+def run(cmd: list[str], check: bool = True, capture: bool = False) -> str:
+    result = subprocess.run(cmd, cwd=ROOT, text=True, encoding="utf-8", errors="replace",
+                            capture_output=capture)
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise SystemExit(f"命令失败：{' '.join(cmd)}\n{detail}")
+    return (result.stdout or "").strip()
+
+
+def detect_version() -> str:
+    text = (ROOT / "server" / "app" / "config.py").read_text(encoding="utf-8")
+    hit = re.search(r'DXA_VERSION",\s*"([0-9]+\.[0-9]+\.[0-9]+)"', text)
+    return hit.group(1) if hit else "0.0.0"
+
+
+def git(*args: str, check: bool = True) -> str:
+    return run(["git", *args], check=check, capture=True)
+
+
+def remote_repo() -> tuple[str, str]:
+    url = git("remote", "get-url", "origin")
+    hit = re.search(r"github\.com[:/](?P<owner>[^/]+)/(?P<repo>[^/.]+)", url)
+    if not hit:
+        raise SystemExit(f"无法从 origin 解析 GitHub 仓库：{url}")
+    return hit.group("owner"), hit.group("repo")
+
+
+def github_token() -> str:
+    for key in ("GITHUB_TOKEN", "GH_TOKEN"):
+        if os.environ.get(key):
+            return os.environ[key]
+    try:
+        out = subprocess.run(["git", "credential", "fill"], cwd=ROOT, text=True,
+                             input="protocol=https\nhost=github.com\n\n",
+                             capture_output=True, timeout=20)
+        for line in out.stdout.splitlines():
+            if line.startswith("password="):
+                return line.split("=", 1)[1].strip()
+    except Exception:  # noqa: BLE001 - 拿不到令牌时给出可读提示
+        pass
+    raise SystemExit("未找到 GitHub 令牌：请设置 GITHUB_TOKEN，或先 git push 一次以保存凭据。")
+
+
+def api(path: str, token: str, method: str = "GET", payload: dict | None = None,
+        allow_404: bool = False) -> dict | None:
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(API + path, data=data, method=method, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "dxa-release-script",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            body = resp.read()
+            return json.loads(body or b"{}")
+    except urllib.error.HTTPError as exc:
+        if allow_404 and exc.code == 404:
+            return None
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        raise SystemExit(f"GitHub API {method} {path} 失败：{exc.code} {detail}") from exc
+
+
+# --------------------------------------------------------------------------- #
+# 各步骤
+# --------------------------------------------------------------------------- #
+def build_client(version: str) -> Path:
+    spec = ROOT / "DXA-Client.spec"
+    if not spec.exists():
+        raise SystemExit("缺少 DXA-Client.spec，无法打包客户端")
+    if shutil.which("pyinstaller") is None:
+        try:
+            import PyInstaller  # noqa: F401
+        except ImportError as exc:
+            raise SystemExit("未安装 PyInstaller：pip install pyinstaller（建议在客户端虚拟环境执行）") from exc
+    print("→ PyInstaller 打包客户端…")
+    run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", spec.name], capture=True)
+    exe = ROOT / "dist" / "DXA-Client.exe"
+    if not exe.exists():
+        raise SystemExit("打包后未找到 dist/DXA-Client.exe")
+    return exe
+
+
+def package(exe: Path, version: str) -> Path:
+    import time
+    out_dir = ROOT / "output" / "release"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    note = out_dir / "使用说明.txt"
+    note.write_text(README_TEMPLATE.format(version=version, built=time.strftime("%Y-%m-%d %H:%M")),
+                    encoding="utf-8")
+    shutil.copy2(exe, out_dir / "DXA-Client.exe")
+    zip_path = out_dir / f"DXA-Windows-Client-v{version}.zip"
+    zip_path.unlink(missing_ok=True)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(exe, "DXA-Client.exe")
+        zf.write(note, "使用说明.txt")
+    print(f"→ 发布包：{zip_path.relative_to(ROOT)}（{zip_path.stat().st_size / 1048576:.1f} MB）")
+    return zip_path
+
+
+def changelog_body(version: str) -> str:
+    path = ROOT / "docs" / "CHANGELOG.md"
+    body = ""
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        hit = re.search(rf"^## v{re.escape(version)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+        if hit:
+            body = hit.group(1).strip()
+    head = f"## DXA v{version}\n\n"
+    install = (
+        "\n\n---\n\n"
+        "### 下载与安装\n\n"
+        f"- **Windows 客户端**：`DXA-Windows-Client-v{version}.zip`（解压后双击 `DXA-Client.exe`）\n"
+        "- **服务端（Docker）**：`docker compose up -d`，镜像 `utterblueme/dxa-server:v{ver}`\n"
+        "- **Compose 文件**：本附件 `docker-compose.yml` 为自包含配置，不需要 `.env`，"
+        "改掉 `DXA_SECRET_KEY` 即可启动。\n"
+    ).format(version=version, ver=version)
+    return head + (body or "该版本暂无详细变更说明。") + install
+
+
+def commit_and_tag(version: str, commit: bool, push: bool, force_tag: bool) -> None:
+    tag = f"v{version}"
+    if commit:
+        dirty = git("status", "--porcelain", check=False)
+        if dirty:
+            print("→ 提交改动…")
+            git("add", "-A")
+            git("commit", "-m", f"release: v{version}")
+        else:
+            print("→ 工作区干净，跳过提交")
+    existing = git("tag", "-l", tag, check=False)
+    if existing and not force_tag:
+        print(f"→ 标签 {tag} 已存在，沿用")
+    else:
+        git("tag", "-f", "-a", tag, "-m", f"DXA {tag}")
+        print(f"→ 已创建标签 {tag}")
+    if push:
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", check=False) or "main"
+        print(f"→ 推送 {branch} 与 {tag}…")
+        git("push", "origin", branch)
+        git("push", "origin", tag, "--force") if force_tag else git("push", "origin", tag)
+
+
+def publish_release(version: str, token: str, assets: list[Path]) -> str:
+    owner, repo = remote_repo()
+    tag = f"v{version}"
+    body = changelog_body(version)
+    rel = api(f"/repos/{owner}/{repo}/releases/tags/{tag}", token, allow_404=True)
+    if rel:
+        print(f"→ 更新已有 Release {tag}")
+        rel = api(f"/repos/{owner}/{repo}/releases/{rel['id']}", token, "PATCH",
+                  {"name": f"DXA v{version}", "body": body, "prerelease": False, "draft": False})
+    else:
+        print(f"→ 创建 Release {tag}")
+        rel = api(f"/repos/{owner}/{repo}/releases", token, "POST", {
+            "tag_name": tag, "target_commitish": "main",
+            "name": f"DXA v{version}", "body": body, "draft": False, "prerelease": False,
+        })
+
+    existing = api(f"/repos/{owner}/{repo}/releases/{rel['id']}/assets?per_page=100", token)
+    for asset in existing if isinstance(existing, list) else []:
+        api(f"/repos/{owner}/{repo}/releases/assets/{asset['id']}", token, "DELETE")
+    for path in assets:
+        if not path.exists():
+            print(f"! 跳过不存在的资产：{path}")
+            continue
+        query = urllib.parse.urlencode({"name": path.name})
+        req = urllib.request.Request(
+            f"{UPLOAD_API}/repos/{owner}/{repo}/releases/{rel['id']}/assets?{query}",
+            data=path.read_bytes(), method="POST", headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/octet-stream",
+                "User-Agent": "dxa-release-script",
+            })
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            info = json.loads(resp.read() or b"{}")
+        size = info.get("size", 0) / 1048576
+        print(f"→ 已上传 {path.name}（{size:.1f} MB）")
+    return rel.get("html_url", "")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="DXA 一键发布到 GitHub Release")
+    parser.add_argument("--version", default="", help="版本号，缺省读取 server/app/config.py")
+    parser.add_argument("--skip-build", action="store_true", help="复用 dist/DXA-Client.exe，不重新打包")
+    parser.add_argument("--no-commit", action="store_true", help="只打标签，不自动提交")
+    parser.add_argument("--no-push", action="store_true", help="不推送 git（仅本地打标签）")
+    parser.add_argument("--force-tag", action="store_true", help="标签已存在时重建并覆盖推送")
+    parser.add_argument("--no-github", action="store_true", help="只做构建/提交/打标签，不碰 GitHub")
+    parser.add_argument("--dry-run", action="store_true", help="只打印计划，不改动任何东西")
+    args = parser.parse_args()
+
+    version = args.version or detect_version()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise SystemExit(f"版本号格式应为 x.y.z：{version}")
+    print(f"== DXA 发布 v{version} ==")
+    print(f"仓库：{remote_repo()[0]}/{remote_repo()[1]}")
+
+    exe = ROOT / "dist" / "DXA-Client.exe"
+    if args.skip_build:
+        if not exe.exists():
+            raise SystemExit("dist/DXA-Client.exe 不存在，无法跳过一次打包")
+        print("→ 复用现有 dist/DXA-Client.exe")
+    elif args.dry_run:
+        print("→ 计划：PyInstaller 重新打包客户端")
+    else:
+        exe = build_client(version)
+
+    if args.dry_run:
+        print(f"→ 计划：生成 output/release/DXA-Windows-Client-v{version}.zip")
+        print(f"→ 计划：提交 + 标签 v{version} + 推送" if not args.no_commit else
+              f"→ 计划：标签 v{version} + 推送")
+        print("→ 计划：创建/更新 GitHub Release 并上传 zip 与 docker-compose.yml")
+        return 0
+
+    zip_path = package(exe, version)
+    digest = hashlib.md5(exe.read_bytes()).hexdigest()
+    print(f"→ exe MD5 {digest}")
+
+    commit_and_tag(version, not args.no_commit, not args.no_push, args.force_tag)
+
+    if args.no_github:
+        print("已跳过 GitHub Release。")
+        return 0
+
+    url = publish_release(version, github_token(),
+                          [zip_path, ROOT / "docker-compose.yml"])
+    print(f"\n完成：{url}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

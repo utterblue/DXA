@@ -1,4 +1,5 @@
-# 客户端零依赖即可运行（Python 3.10+ 标准库）
-# 可选增强：
-# sounddevice>=0.4.6   # 本地麦克风录音
-# keyboard>=0.13.5     # 真正的全局快捷键 Alt+V
+# DXA 客户端依赖（Tkinter 随 Python 官方安装包提供）
+pystray>=0.19        # 系统托盘常驻与菜单
+Pillow>=10           # 托盘图标绘制
+sounddevice>=0.4.6   # 麦克风录音与 VAD
+keyboard>=0.13.5     # 全局快捷键（默认 Alt+V）

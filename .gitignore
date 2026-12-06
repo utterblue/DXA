@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+.venv-client/
 venv/
 .env
 server/data/
@@ -9,3 +10,10 @@ server/data/
 *.log
 .DS_Store
 Thumbs.db
+build/
+dist/
+*.spec
+# 客户端打包配置需要入库，供其他机器/CI 复现构建
+!DXA-Client.spec
+# 本地发布产物：客户端 exe/zip 走 GitHub Release，不进 Git
+output/
