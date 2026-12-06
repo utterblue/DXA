@@ -12,6 +12,10 @@ Docker 服务端负责鉴权、意图识别、天气时间提醒等工具调用�
 >
 > 需求依据 [`docs/软件开发任务书.md`](docs/软件开发任务书.md)，逐条实现情况见 [`docs/需求实现对照.md`](docs/需求实现对照.md)。
 
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=utterblue/DXA&type=Date)](https://star-history.com/#utterblue/DXA&Date)
+
 ## 目录
 
 - [功能一览](#功能一览)
@@ -31,6 +35,7 @@ Docker 服务端负责鉴权、意图识别、天气时间提醒等工具调用�
 - [发布新版本到 GitHub Release](#发布新版本到-github-release)
 - [常见问题](#常见问题)
 - [能力边界](#能力边界)
+- [Star History](#star-history)
 
 ## 功能一览
 
@@ -470,6 +475,11 @@ GitHub 令牌取 `GITHUB_TOKEN` 环境变量，没设置就读本机 git 凭据�
 5. **声纹**：轻量频谱特征用于家庭成员标注，不等同于商用声纹识别。
 6. **多实例水平扩展**：SQLite 单机部署，横向扩展需替换为 PostgreSQL/Redis（`db.py` 已隔离数据访问）。
 
-## 许可
+## 许可与声明
+
+- **许可**：本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，仅限非商业用途；版权声明为
+  `Required Notice: Copyright (c) 2026 utterblue`。
+- **免责声明**：详见 [DISCLAIMER.md](DISCLAIMER.md)。软件按“现状”提供，不附带任何明示或默示保证。
+- **贡献指南**：欢迎 Issue 与 Pull Request，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 仅供学习与原型验证。接入商业大模型、音乐或米家官方能力时，请遵守各服务条款并取得相应授权。
