@@ -5,7 +5,7 @@
 
 默认远端目录 /vol1/<用户目录>/docker/DXA。脚本行为：
   1. 以 sudo 读取现有 dxa-server 容器的 compose 项目名与工作目录；
-  2. 备份原 docker-compose.yml，写入指定版本（保留 .env 与 ./data，账号数据不丢）；
+  2. 备份原 docker-compose.yml，写入指定版本（密钥从 data/secret.key 读取，账号数据不丢）；
   3. docker compose pull + up -d --force-recreate；
   4. 轮询健康状态并回验 /healthz、控制台静态资源。
 
@@ -31,7 +31,8 @@ LOCAL_ENV = Path(__file__).with_name(".env")
 
 COMPOSE = """# 飞牛 fnOS 部署 DXA 服务端 v1.5.1（含 Web 控制台）
 # 由 nas_deploy.py 于 {stamp} 生成，原文件已备份为 docker-compose.yml.bak-{stamp}
-# 自包含配置：密钥与第三方参数已内联，不再依赖同目录的 .env。
+# 自包含配置：第三方参数内联，不需要 .env；签名密钥留空，由服务端从 data/secret.key 读取。
+# 升级不会更换密钥：密钥只存在 ./data/secret.key（权限 0600，不在 Git 仓库中）。
 
 services:
   dxa-server:
@@ -70,9 +71,15 @@ def parse_env(text: str) -> dict:
 
 
 def render_compose(env: dict, stamp: str) -> str:
-    """把环境变量渲染成 compose 的 environment 段落（YAML 安全转义）。"""
+    """把环境变量渲染成 compose 的 environment 段落（YAML 安全转义）。
+
+    DXA_SECRET_KEY 绝不内联：显式写空字符串，服务端从 data/secret.key 读取已有密钥，
+    首次部署时由服务端自动生成并落盘。这样 compose 可安全备份/分享，且升级不换密钥。
+    """
+    safe = {key: value for key, value in env.items() if key != "DXA_SECRET_KEY"}
+    safe["DXA_SECRET_KEY"] = ""  # 放在末行，便于一眼确认 compose 中没有明文密钥
     block = "\n".join(f"      {key}: {json.dumps(value)}"
-                      for key, value in env.items())
+                      for key, value in safe.items())
     return COMPOSE.format(stamp=stamp, image=IMAGE, container=CONTAINER,
                           host_port=HOST_PORT, env_block=block)
 
@@ -111,6 +118,17 @@ class Nas:
         finally:
             sftp.close()
 
+    def write_secret(self, path: str, value: str) -> None:
+        """以 root 权限写入密钥文件并设为 0600（data 目录属主是 root）。
+
+        密钥经 base64 传输，不以明文出现在命令行或 shell 历史中。
+        """
+        b64 = base64.b64encode(value.encode()).decode()
+        cmd = f"echo {b64} | base64 -d | tee {path} >/dev/null && chmod 600 {path}"
+        out = self.sudo(cmd)
+        if out and "Permission denied" in out:
+            raise RuntimeError(f"写入密钥文件失败：{out[:200]}")
+
     def close(self) -> None:
         self.client.close()
 
@@ -136,20 +154,43 @@ def main() -> int:
     compose_path = f"{remote}/docker-compose.yml"
     print("备份:", nas.sudo(f"cp -p {compose_path} {compose_path}.bak-{stamp} && echo ok 2>&1"))
 
-    # 环境变量来源：本地 deploy/fnos/.env 为主，远端已有 .env 兜底（保证密钥不漂移）
+    # 密钥迁移：老版本把密钥内联在 compose/.env，升级到自包含版本时先原样落到
+    # data/secret.key（服务端 v1.5.1+ 会优先读取），保证令牌与加密数据不失效。
+    key_path = f"{remote}/data/secret.key"
+    if not nas.sudo(f"test -s {key_path} && echo has || echo missing").endswith("has"):
+        old_compose = nas.read(compose_path)
+        inherited = ""
+        for line in old_compose.splitlines():
+            if line.strip().startswith("DXA_SECRET_KEY:"):
+                inherited = line.partition(":")[2].strip().strip('"').strip("'")
+                break
+        if not inherited:
+            inherited = parse_env(nas.read(f"{remote}/.env")).get("DXA_SECRET_KEY", "")
+        if inherited:
+            nas.write_secret(key_path, inherited)
+            print("已将旧 compose/.env 中的密钥迁移到 data/secret.key（0600）")
+        else:
+            print("未发现旧密钥；首次启动由服务端自动生成 data/secret.key")
+    else:
+        print("沿用已有 data/secret.key（密钥不变）")
+
+    # 环境变量来源：本地 deploy/fnos/.env 为主，远端已有 .env 兜底（第三方参数）
+    # 注意：签名密钥不从任何 .env 读取，也不写入 compose / .env，
+    # 只由服务端从 ./data/secret.key 读取，避免明文散落在部署目录。
     env = parse_env(LOCAL_ENV.read_text(encoding="utf-8")) if LOCAL_ENV.exists() else {}
+    env.pop("DXA_SECRET_KEY", None)
     remote_env = parse_env(nas.read(f"{remote}/.env"))
+    remote_env.pop("DXA_SECRET_KEY", None)
     for key, value in remote_env.items():
         env.setdefault(key, value)
-    env.setdefault("DXA_SECRET_KEY", secrets.token_urlsafe(32))
     env["DXA_VERSION"] = "1.5.1"
     env.setdefault("DXA_TOKEN_TTL", "7200")
     env.setdefault("DXA_CORS_ORIGINS", "*")
 
     nas.write(compose_path, render_compose(env, stamp))
-    print("已写入 v1.5.1 自包含 compose（密钥内联，不再依赖 .env）")
-    # 仍保留远端 .env，便于下次升级读取同一密钥；compose 已不再引用它
-    nas.write(f"{remote}/.env", "".join(f"{k}={v}\n" for k, v in env.items()))
+    print("已写入 v1.5.1 compose（DXA_SECRET_KEY 留空，密钥从 data/secret.key 读取）")
+    # 远端 .env 保留其它参数但移除密钥行，避免明文密钥散落；compose 不引用它
+    nas.write(f"{remote}/.env", "".join(f"{k}={v}\n" for k, v in env.items() if k != "DXA_SECRET_KEY"))
 
     proj = f"-p {project}" if project else ""
     print("\n--- pull ---")
