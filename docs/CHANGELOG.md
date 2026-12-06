@@ -31,6 +31,17 @@
   优 / 良 / 轻度 / 中度 / 重度 / 严重污染。
 - 客户端标题栏显示版本号（`DXA v1.5.0`），便于确认正在运行的是新版本。
 
+### 部署与发布
+- **compose 改为自包含**：`docker-compose.yml` 与 `deploy/fnos/docker-compose.yml` 把全部参数
+  内联，不再使用 `env_file`，部署时不需要 `.env`，`docker compose up -d` 即可；
+  新增 `docker-compose.build.yml` 供源码构建时叠加。
+- **客户端上架 GitHub Release**：新增 `tools/release.py`，一条命令完成打包 exe、生成 zip、
+  提交、打标签、推送、创建 Release 并上传 zip 与 compose 附件；Release 说明自动取自本文件。
+- **README 重写**：以 Docker 安装为主线（含可直接粘贴的自包含 compose），补充配置项、
+  语音选型、常见问题与发布流程。
+- 部署脚本 `deploy/fnos/nas_deploy.py` 生成的 compose 也改为内联配置，密钥取自本地 `.env`
+  并以远端 `.env` 兜底，升级不会更换密钥。
+
 ## v1.4.0（2026-12-06）
 
 镜像瘦身与城市定位修正：去掉 400MB+ 的内置语音识别，城市改为三级联动选择，天气按区县坐标查询。
