@@ -1,4 +1,4 @@
-# 飞牛 fnOS / 群晖 / 威联通 · DXA 服务端 v1.6.1
+# 飞牛 fnOS / 群晖 / 威联通 · DXA 服务端 v1.6.2
 #
 # 自包含：不需要 .env，粘贴即用。所有参数都写在这里，改完保存即可。
 # 用法（飞牛 fnOS）：「Docker」→「项目」→「新增项目」，项目目录填
@@ -11,7 +11,7 @@
 
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.6.1
+    image: utterblueme/dxa-server:v1.6.2
     container_name: dxa-server
     restart: unless-stopped
 
@@ -31,9 +31,9 @@ services:
       # 部署后不要再改，否则已登录账号会全部失效。
       DXA_SECRET_KEY: ""
 
-      # 必须与 image tag 对应的版本一致。v1.6.1 镜像不接受空值（会启动失败）；
+      # 必须与 image tag 对应的版本一致。v1.6.2 镜像不接受空值（会启动失败）；
       # 后续版本起支持空值回退，届时可改为 "" 或删除本行。
-      DXA_VERSION: "1.6.1"
+      DXA_VERSION: "1.6.2"
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
       DXA_CORS_ORIGINS: "*"

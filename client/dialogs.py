@@ -695,9 +695,10 @@ def open_settings(app) -> None:
 
     actions = Frame(win, bg=BG)
     actions.pack(fill=X, padx=22, pady=(10, 0))
-    _button(actions, "声纹档案", lambda: open_voiceprints(app), width=10).pack(side=LEFT)
-    _button(actions, "修改密码", lambda: open_password(app), width=10).pack(side=LEFT, padx=6)
-    _button(actions, "清空本地缓存", lambda: _clear_local(app, win), width=12).pack(side=LEFT)
+    _button(actions, "声纹档案", lambda: open_voiceprints(app), width=9).pack(side=LEFT)
+    _button(actions, "麦克风自检", lambda: open_mic_check(app), width=10).pack(side=LEFT, padx=6)
+    _button(actions, "修改密码", lambda: open_password(app), width=9).pack(side=LEFT)
+    _button(actions, "清空缓存", lambda: _clear_local(app, win), width=9).pack(side=LEFT, padx=6)
 
     def save() -> None:
         dnd_text = dnd_e.get().replace("－", "-").replace("—", "-").strip()
@@ -747,8 +748,101 @@ def open_settings(app) -> None:
     _button(win, "保存设置", save, primary=True, width=16).pack(pady=12, ipady=2)
 
 
+def open_mic_check(app) -> None:
+    """麦克风自检：列出全部输入端点，实测能否真正出数据，并可固定默认设备。"""
+    win = _dialog(app, "麦克风自检", 580, 540)
+    _title(win, "麦克风自检",
+           "选中端点后点「测试所选设备」并说一句话；成功后点「设为默认输入设备」，下次录音会优先使用")
+
+    devices = audio.list_input_devices()
+    labels = ["自动探测（推荐）"] + [
+        f"{d['index']}. {d['name']}（{d['api']}，{d['channels']}ch，{d['rate']}Hz）"
+        for d in devices]
+    if not devices:
+        labels = ["自动探测（推荐）", "（系统未检测到任何音频输入设备）"]
+
+    listbox = Listbox(win, font=("Microsoft YaHei", 9), height=7, activestyle="none")
+    for text in labels:
+        listbox.insert(END, text)
+    current = app.cfg.get("input_device")
+    selected = 0
+    if isinstance(current, int):
+        for pos, dev in enumerate(devices, start=1):
+            if dev["index"] == current:
+                selected = pos
+    listbox.selection_set(selected)
+    listbox.pack(fill=X, padx=22, pady=(2, 8))
+
+    result = Label(win, text="尚未测试。", bg=BG, fg=MUTED, font=("Microsoft YaHei", 9),
+                   wraplength=520, justify="left", anchor="w")
+    result.pack(fill=X, padx=22)
+
+    busy = {"flag": False}
+
+    def chosen():
+        selection = listbox.curselection()
+        if not selection or selection[0] == 0 or not devices:
+            return None
+        return devices[selection[0] - 1]["index"]
+
+    def chosen_label() -> str:
+        selection = listbox.curselection()
+        return labels[selection[0]] if selection else labels[0]
+
+    def finish(text: str, color: str) -> None:
+        busy["flag"] = False
+        result.configure(text=text, fg=color)
+
+    def test() -> None:
+        if busy["flag"]:
+            return
+        busy["flag"] = True
+        result.configure(text="正在测试… 请对着麦克风说一句话（最长 3 秒）", fg="#d97706")
+        device = chosen()
+        holder: dict = {"wav": None, "err": ""}
+        done = threading.Event()
+
+        def on_done(wav, err) -> None:
+            holder["wav"], holder["err"] = wav, err
+            done.set()
+
+        def worker() -> None:
+            recorder = audio.Recorder()
+            recorder.start(on_done, max_seconds=3.0, silence_ms=800, auto_stop=False,
+                           device=device, open_timeout=6.0)
+            done.wait(10)
+            recorder.cancel()
+            wav, err = holder["wav"], holder["err"]
+            label = getattr(recorder, "active_label", "") or "未确定端点"
+            if wav:
+                level = audio.rms_of(wav[44:]) if len(wav) > 44 else 0.0
+                hint = "收音正常" if level >= 200 else "音量偏低，请靠近麦克风再说一次"
+                text = (f"成功：{label}，录到 {audio.wav_duration(wav):.1f} 秒，"
+                        f"音量 {level:.0f}（{hint}）")
+                color = "#059669"
+            else:
+                text = f"失败：{err or '没有录到音频'}\n{getattr(recorder, 'last_diagnostic', '')}"
+                color = "#dc2626"
+            app.post(lambda: finish(text, color))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def save() -> None:
+        app.cfg["input_device"] = chosen()
+        app.save()
+        name = chosen_label()
+        app.append("meta", f"输入设备已设为：{name}\n")
+        finish(f"已保存：{name}", "#059669")
+
+    row = Frame(win, bg=BG)
+    row.pack(fill=X, padx=22, pady=12)
+    _button(row, "测试所选设备", test, primary=True, width=13).pack(side=LEFT)
+    _button(row, "设为默认输入设备", save, width=15).pack(side=LEFT, padx=8)
+    _button(row, "刷新列表", lambda: (win.destroy(), open_mic_check(app)), width=9).pack(side=LEFT)
+
+
 def _clear_local(app, parent) -> None:
-    if not messagebox.askyesno("清空本地缓存", "将清除本地设备缓存、对话内容与登录令牌外的好奇配置，"
+    if not messagebox.askyesno("清空本地缓存", "将清除本地设备缓存、对话内容与登录令牌以外的配置，"
                                                "服务端历史不受影响。继续吗？", parent=parent):
         return
     app.cfg["local_devices"] = {}

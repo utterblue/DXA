@@ -25,6 +25,8 @@ except Exception:  # noqa: BLE001
 
 SAMPLE_RATE = 16_000
 BLOCK = 800  # 50ms
+DEFAULT_OPEN_TIMEOUT = 5.0  # 打开麦克风的总预算：设备多时逐个试，别过早放弃
+ATTEMPT_TIMEOUT = 0.9  # 单个候选最长等待首帧时间
 
 
 def rms_of(pcm: bytes) -> float:
@@ -58,39 +60,114 @@ def wav_duration(data: bytes) -> float:
         return 0.0
 
 
-def _input_candidates(preferred=None):
-    """按优先级生成 (设备索引, 采样率) 候选，尽量绕开坏掉的系统默认端点。"""
-    seen = set()
-    result = []
-
-    def add(index, rate):
-        key = (index, int(rate))
-        if key not in seen and 0 < rate <= 192000:
-            seen.add(key)
-            result.append((index, int(rate)))
-
-    if preferred is not None:
-        add(preferred, SAMPLE_RATE)
-    # 优先 WASAPI / DirectSound，绕开 MME 的 44.1kHz 假采样率
-    if sd is not None:
+def list_input_devices() -> list[dict]:
+    """列出系统音频输入端点，供自动探测与「麦克风自检」共用。"""
+    if sd is None:
+        return []
+    try:
+        devices = sd.query_devices()
+        hostapis = sd.query_hostapis()
+    except Exception:  # noqa: BLE001
+        return []
+    result: list[dict] = []
+    for index, dev in enumerate(devices):
         try:
-            devices = sd.query_devices()
-            hostapis = sd.query_hostapis()
-            for index, dev in enumerate(devices):
-                if dev.get("max_input_channels", 0) <= 0:
-                    continue
-                api = hostapis[dev["hostapi"]]["name"] if dev["hostapi"] < len(hostapis) else ""
-                if "WASAPI" in api or "DirectSound" in api:
-                    add(index, dev.get("default_samplerate") or SAMPLE_RATE)
-            add(None, SAMPLE_RATE)
-            for index, dev in enumerate(devices):
-                if dev.get("max_input_channels", 0) > 0:
-                    add(index, dev.get("default_samplerate") or SAMPLE_RATE)
+            channels = int(dev.get("max_input_channels", 0) or 0)
+        except (TypeError, ValueError):
+            channels = 0
+        if channels <= 0:
+            continue
+        api = ""
+        try:
+            if dev.get("hostapi", 0) < len(hostapis):
+                api = str(hostapis[dev["hostapi"]]["name"])
         except Exception:  # noqa: BLE001
-            add(None, SAMPLE_RATE)
-    else:
-        add(None, SAMPLE_RATE)
+            api = ""
+        try:
+            rate = int(dev.get("default_samplerate") or SAMPLE_RATE)
+        except (TypeError, ValueError):
+            rate = SAMPLE_RATE
+        result.append({"index": index, "name": str(dev.get("name", "")),
+                       "api": api, "channels": channels, "rate": rate})
     return result
+
+
+def _device_name(index) -> str:
+    if index is None:
+        return "系统默认输入"
+    try:
+        return str(sd.query_devices(index).get("name", "")) or f"设备 {index}"
+    except Exception:  # noqa: BLE001
+        return f"设备 {index}"
+
+
+def _first_channel(pcm: bytes, channels: int) -> bytes:
+    """多声道数据只取第 0 声道，后续 RMS / 识别才按单声道处理。"""
+    if channels <= 1:
+        return pcm
+    step = 2 * channels
+    return b"".join(pcm[i:i + 2] for i in range(0, len(pcm) - 1, step))
+
+
+def _input_candidates(preferred=None):
+    """按命中概率排序生成 (设备索引, 采样率, 声道) 候选。
+
+    顺序：指定设备 → 系统默认输入 → MME → DirectSound → WASAPI/WDM-KS。
+    同一设备按「设备默认采样率 / 16k / 48k / 44.1k」依次尝试；
+    WASAPI 共享模式要求原生声道数，故单声道失败后补一次原生声道。
+    """
+    devices = list_input_devices()
+    if not devices:
+        return [(None, SAMPLE_RATE, 1)]
+
+    default_in = None
+    try:
+        default_in = sd.default.device[0]
+    except Exception:  # noqa: BLE001
+        default_in = None
+    if not isinstance(default_in, int) or default_in < 0:
+        try:
+            default_in = sd.query_hostapis(sd.default.hostapi)["default_input_device"]
+        except Exception:  # noqa: BLE001
+            default_in = None
+
+    def rank(dev: dict) -> int:
+        if preferred is not None and dev["index"] == preferred:
+            return 0
+        if dev["index"] == default_in:
+            return 1
+        if "MME" in dev["api"]:
+            return 2
+        if "DirectSound" in dev["api"]:
+            return 3
+        if "WASAPI" in dev["api"]:
+            return 4
+        return 5
+
+    seen: set = set()
+    ordered: list[tuple] = []
+    for dev in sorted(devices, key=lambda d: (rank(d), d["index"])):
+        rates: list[int] = []
+        for rate in (dev["rate"], SAMPLE_RATE, 48000, 44100):
+            if 8000 <= rate <= 192000 and rate not in rates:
+                rates.append(int(rate))
+        chans = [1]
+        if dev["channels"] > 1 and ("WASAPI" in dev["api"] or "WDM-KS" in dev["api"]):
+            chans.append(dev["channels"])
+        for rate in rates:
+            for ch in chans:
+                key = (dev["index"], rate, ch)
+                if key in seen:
+                    continue
+                seen.add(key)
+                ordered.append(key)
+    # 不指定设备（PortAudio 默认端点）兜底
+    for rate in (SAMPLE_RATE, 48000, 44100):
+        key = (None, rate, 1)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    return ordered
 
 
 class Recorder:
@@ -106,7 +183,9 @@ class Recorder:
         self._stream = None
         self._epoch = 0
         self._device = None
-        self._open_timeout = 1.5
+        self._open_timeout = DEFAULT_OPEN_TIMEOUT
+        self.last_diagnostic: str = ""
+        self.active_label: str = ""
 
     @property
     def available(self) -> bool:
@@ -119,50 +198,101 @@ class Recorder:
     def set_level_callback(self, callback: Optional[Callable[[float], None]]) -> None:
         self._level_cb = callback
 
-    def open(self, callback, device=None, open_timeout: float = 1.5):
-        """探测首个能真正送出数据的 (stream, rate, index)，失败抛异常。"""
+    def _try_stream(self, index, rate, channels, callback, wait: float):
+        """打开单个候选端点，拿到首帧即成功。返回 (成功, stream, 说明)。"""
+        name = _device_name(index)
+        tag = f"{name} @{int(rate)}Hz/{channels}ch"
+        try:
+            sd.check_input_settings(device=index, samplerate=rate,
+                                    channels=channels, dtype="int16")
+        except Exception as exc:  # noqa: BLE001
+            return False, None, f"{tag}：端点不支持（{str(exc)[:60]}）"
+        first = threading.Event()
+
+        def cb(indata, frames, time_info, status):  # noqa: ANN001
+            try:
+                callback(_first_channel(bytes(indata), channels))
+            finally:
+                first.set()
+
+        stream = None
+        try:
+            stream = sd.RawInputStream(samplerate=rate, blocksize=BLOCK, channels=channels,
+                                       dtype="int16", callback=cb,
+                                       **({"device": index} if index is not None else {}))
+            # 关键：sounddevice 的流不会自动开始，不 start() 只会“打开成功但没有数据”
+            if not getattr(stream, "active", False):
+                stream.start()
+            # 分小段轮询，stop() 能立刻打断，不会卡满整段等待
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                if self._stop.is_set():
+                    break
+                if first.wait(min(0.05, max(0.01, deadline - time.time()))):
+                    return True, stream, tag
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return False, None, f"{tag}：能打开但没有音频数据"
+        except Exception as exc:  # noqa: BLE001
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            return False, None, f"{tag}：{str(exc)[:70]}"
+
+    def open(self, callback, device=None, open_timeout: float = DEFAULT_OPEN_TIMEOUT):
+        """逐个探测候选端点，返回首个真正送出音频的 (stream, rate, index)。"""
         if sd is None:
             raise RuntimeError("未安装 sounddevice，无法使用麦克风")
         self._device = device
         self._open_timeout = open_timeout
-        deadline = time.time() + open_timeout
-        errors = []
-        for index, rate in _input_candidates(device):
-            if self._stop.is_set() or time.time() >= deadline:
+        self.active_label = ""
+        deadline = time.time() + max(1.0, open_timeout)
+        errors: list[str] = []
+        attempts = 0
+        for index, rate, channels in _input_candidates(device):
+            if self._stop.is_set():
                 break
-            stream = None
-            try:
-                first = threading.Event()
-
-                def cb(indata, frames, time_info, status):  # noqa: ANN001
-                    callback(bytes(indata))
-                    first.set()
-
-                kwargs = dict(samplerate=rate, blocksize=BLOCK, channels=1,
-                              dtype="int16", callback=cb)
-                if index is not None:
-                    kwargs["device"] = index
-                stream = sd.RawInputStream(**kwargs)
-                if first.wait(max(0.05, min(0.4, deadline - time.time()))):
-                    return stream, rate, index
-                errors.append("设备 %s @ %dHz 无数据" % (index, rate))
-                stream.close()
-            except Exception as exc:  # noqa: BLE001
-                errors.append("设备 %s @ %dHz：%s" % (index, rate, str(exc)[:80]))
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except Exception:  # noqa: BLE001
-                        pass
+            remaining = deadline - time.time()
+            if remaining <= 0.1 or attempts >= 16:
+                break
+            attempts += 1
+            ok, stream, detail = self._try_stream(
+                index, rate, channels, callback, min(ATTEMPT_TIMEOUT, remaining))
+            if ok:
+                self.active_label = detail
+                self.last_diagnostic = ""
+                return stream, rate, index
+            errors.append(detail)
         if self._stop.is_set():
             raise RuntimeError("录音已取消")
-        raise RuntimeError("没有可用的麦克风输入。已尝试：" + "；".join(errors[:4]))
+        raise RuntimeError(self._failure_message(errors))
+
+    def _failure_message(self, errors: list[str]) -> str:
+        """状态栏放一句话，完整清单存进 last_diagnostic 供聊天区展示。"""
+        devices = list_input_devices()
+        details = "；".join(errors[:4]) if errors else "所有候选端点均无法打开"
+        self.last_diagnostic = (
+            "麦克风诊断\n"
+            f"· 系统输入设备 {len(devices)} 个："
+            + ("、".join(f"{d['index']}. {d['name']}（{d['api']}，{d['channels']}ch，"
+                         f"{d['rate']}Hz）" for d in devices) or "无") + "\n"
+            + f"· 已尝试 {len(errors)} 个端点：{details}\n"
+            "· 排查建议：① Windows 设置 → 隐私和安全性 → 麦克风，打开「允许桌面应用访问麦克风」；"
+            "② 蓝牙耳机先在系统里连好并设为默认输入；③ 打开「设置 → 麦克风自检」手动选定可用设备后重试。")
+        if not devices:
+            return "未检测到麦克风：系统里没有任何音频输入设备，请接入麦克风或耳机后重试"
+        return (f"没有可用的麦克风输入（{len(devices)} 个输入端点都未成功）"
+                f"：{errors[0] if errors else ''}；详见聊天区诊断")
 
     def start(self, on_done: Callable[[Optional[bytes], str], None],
               max_seconds: float = 15.0, silence_ms: int = 800,
               min_seconds: float = 0.4, auto_stop: bool = True,
               sensitivity: float = 1.0, device=None,
-              open_timeout: float = 1.5) -> bool:
+              open_timeout: float = DEFAULT_OPEN_TIMEOUT) -> bool:
         if self._active:
             return False
         if sd is None:
@@ -192,44 +322,44 @@ class Recorder:
                 stream, sample_rate, _index = self.open(collect, device, open_timeout)
                 self._stream = stream
                 last_data_at = time.time()
-                with stream:
-                    while not self._stop.is_set():
+                # 流已在 open() 内 start()，这里只消费队列，结束后统一 abort
+                while not self._stop.is_set():
+                    try:
+                        pcm = audio_queue.get(timeout=0.1)
+                    except queue.Empty:
+                        # 设备长时间不送数据：主动退出，绝不无限等待
+                        if time.time() - last_data_at > 2.0:
+                            self._error = "麦克风已停止传输数据，请检查蓝牙耳机或换用其他麦克风"
+                            break
+                        continue
+                    last_data_at = time.time()
+                    frames.append(pcm)
+                    level = rms_of(pcm)
+                    elapsed = time.time() - started_at
+                    if len(noise_samples) < 8:
+                        noise_samples.append(level)
+                        dynamic_threshold = 600.0
+                    else:
+                        baseline = sum(noise_samples) / len(noise_samples)
+                        dynamic_threshold = max(320.0, baseline * 3.2) / max(0.4, sensitivity)
+                    if self._level_cb:
                         try:
-                            pcm = audio_queue.get(timeout=0.1)
-                        except queue.Empty:
-                            # 设备长时间不送数据：主动退出，绝不无限等待
-                            if time.time() - last_data_at > 2.0:
-                                self._error = "麦克风已停止传输数据，请检查蓝牙耳机或换用其他麦克风"
-                                break
-                            continue
-                        last_data_at = time.time()
-                        frames.append(pcm)
-                        level = rms_of(pcm)
-                        elapsed = time.time() - started_at
-                        if len(noise_samples) < 8:
-                            noise_samples.append(level)
-                            dynamic_threshold = 600.0
+                            self._level_cb(min(1.0, level / 4000.0))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if not speech_started:
+                        if level > dynamic_threshold and elapsed > 0.15:
+                            speech_started = True
+                    else:
+                        if level < dynamic_threshold * 0.6:
+                            silence_blocks += 1
                         else:
-                            baseline = sum(noise_samples) / len(noise_samples)
-                            dynamic_threshold = max(320.0, baseline * 3.2) / max(0.4, sensitivity)
-                        if self._level_cb:
-                            try:
-                                self._level_cb(min(1.0, level / 4000.0))
-                            except Exception:  # noqa: BLE001
-                                pass
-                        if not speech_started:
-                            if level > dynamic_threshold and elapsed > 0.15:
-                                speech_started = True
-                        else:
-                            if level < dynamic_threshold * 0.6:
-                                silence_blocks += 1
-                            else:
-                                silence_blocks = 0
-                        if auto_stop and speech_started and silence_blocks >= silence_limit \
-                                and elapsed >= min_seconds:
-                            break
-                        if elapsed >= max_seconds:
-                            break
+                            silence_blocks = 0
+                    if auto_stop and speech_started and silence_blocks >= silence_limit \
+                            and elapsed >= min_seconds:
+                        break
+                    if elapsed >= max_seconds:
+                        break
             except Exception as exc:  # noqa: BLE001
                 if not self._stop.is_set():
                     self._error = f"录音失败：{exc}"
