@@ -832,6 +832,12 @@ def open_mic_check(app) -> None:
         app.save()
         name = chosen_label()
         app.append("meta", f"输入设备已设为：{name}\n")
+        # 换设备要重建常驻唤醒流，否则仍旧占用旧端点
+        try:
+            app._stop_wake_loop()
+            app._start_wake_loop()
+        except Exception:  # noqa: BLE001 - 设置页不应因此失败
+            pass
         finish(f"已保存：{name}", "#059669")
 
     row = Frame(win, bg=BG)

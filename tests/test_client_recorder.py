@@ -5,10 +5,14 @@
 2. stop() 会立刻中止底层流，工作线程不会卡在阻塞读取上；
 3. 设备一直不送数据时，探测有总时限，录音线程能自行退出；
 4. WASAPI 单声道被拒后自动改用原生声道数；
-5. cancel() 让旧会话的回调失效，避免覆盖新的一次录音状态。
+5. cancel() 让旧会话的回调失效，避免覆盖新的一次录音状态；
+6. 常驻唤醒监听只打开一次设备（v1.6.3 之前是每 3 秒开关一次）；
+7. 锁屏时唤醒监听主动让路，解锁后自动恢复；
+8. 静音片段按能量阈值过滤，不上传服务端。
 """
 from __future__ import annotations
 
+import struct
 import sys
 import threading
 import time
@@ -41,10 +45,16 @@ class FakeStream:
         if self._send_data:
             def emit() -> None:
                 time.sleep(0.015)
-                try:
-                    self.factory.callback(b"\x00\x00" * 800 * self.channels, 800, None, None)
-                except Exception:  # noqa: BLE001 - 测试替身不应让线程炸掉
-                    pass
+                sent = 0
+                # frames=1 保持原有行为；常驻唤醒测试需要连续送帧
+                while self.active and sent < self.factory.frames:
+                    try:
+                        self.factory.callback(b"\x00\x00" * 800 * self.channels, 800, None, None)
+                    except Exception:  # noqa: BLE001 - 测试替身不应让线程炸掉
+                        pass
+                    sent += 1
+                    if self.factory.frames > 1:
+                        time.sleep(self.factory.frame_interval)
             threading.Thread(target=emit, daemon=True).start()
 
     def abort(self) -> None:
@@ -58,11 +68,14 @@ class FakeStream:
 
 class FakeSoundDevice:
     def __init__(self, send_data: bool = True, devices: int = 2,
-                 mic_channels: int = 1, reject_mono: bool = False):
+                 mic_channels: int = 1, reject_mono: bool = False,
+                 frames: int = 1, frame_interval: float = 0.005):
         self.send_data = send_data
         self.devices = devices
         self.mic_channels = mic_channels
         self.reject_mono = reject_mono
+        self.frames = frames
+        self.frame_interval = frame_interval
         self.opened: list[FakeStream] = []
         self.callback = None
         self.default = type("Default", (), {"device": [0, 0], "hostapi": 0})()
@@ -187,3 +200,76 @@ def test_cancel_invalidates_stale_callback(monkeypatch) -> None:
     time.sleep(0.4)
     assert calls == [], "作废会话的回调不应再影响界面状态"
     assert recorder._epoch >= 1
+
+
+# --------------------------------------------------------------------------
+# v1.6.3 常驻唤醒监听
+# --------------------------------------------------------------------------
+
+def test_wake_listener_opens_mic_once_for_many_chunks(monkeypatch) -> None:
+    """唤醒采样只应打开一次设备，连续切块；而不是每 3 秒开关一次麦克风。"""
+    fake = FakeSoundDevice(send_data=True, frames=60, frame_interval=0.004)
+    monkeypatch.setattr(client_audio, "sd", fake)
+    monkeypatch.setattr(client_audio, "desktop_locked", lambda: False)
+    listener = client_audio.WakeListener()
+    chunks: list[tuple[bytes, int]] = []
+    assert listener.start(lambda pcm, rate: chunks.append((pcm, rate)),
+                          chunk_seconds=0.05, open_timeout=1.0)
+    try:
+        deadline = time.time() + 3
+        while len(chunks) < 5 and time.time() < deadline:
+            time.sleep(0.02)
+        assert len(chunks) >= 5, f"常驻流应连续切块，实际只收到 {len(chunks)} 块"
+        assert len(fake.opened) == 1, "整段监听只应打开一次设备"
+        assert listener.opens == 1
+        assert chunks[0][1] == 44100
+        assert len(chunks[0][0]) == int(0.05 * 44100) * 2
+    finally:
+        listener.stop()
+    assert not listener.active
+    assert fake.opened[0].aborted or fake.opened[0].closed
+
+
+def test_wake_listener_pauses_while_session_locked(monkeypatch) -> None:
+    """锁屏时不占用麦克风；解锁后自动重新打开。"""
+    fake = FakeSoundDevice(send_data=True, frames=10)
+    monkeypatch.setattr(client_audio, "sd", fake)
+    monkeypatch.setattr(client_audio.WakeListener, "LOCK_POLL", 0.1)
+    locked = {"value": True}
+    monkeypatch.setattr(client_audio, "desktop_locked", lambda: locked["value"])
+    listener = client_audio.WakeListener()
+    states: list[tuple[bool, str]] = []
+    assert listener.start(lambda pcm, rate: None, chunk_seconds=0.05, open_timeout=1.0,
+                          on_state=lambda paused, msg: states.append((paused, msg)))
+    try:
+        time.sleep(0.4)
+        assert fake.opened == [], "锁屏时不应占用麦克风"
+        assert listener.active, "锁屏只是暂停，监听线程仍需存活"
+        assert states and states[0][0] is True
+        locked["value"] = False
+        deadline = time.time() + 3
+        while not fake.opened and time.time() < deadline:
+            time.sleep(0.02)
+        assert fake.opened, "解锁后应重新打开麦克风"
+    finally:
+        listener.stop()
+
+
+def test_silence_threshold_filters_quiet_audio() -> None:
+    """静音片段不上传：按 RMS 阈值过滤，省流量也省服务端算力。"""
+    assert client_audio.is_silent(b"\x00\x00" * 16000)
+    loud = struct.pack("<16000h", *([2500] * 16000))
+    assert not client_audio.is_silent(loud)
+
+
+def test_energy_gate_blocks_steady_noise_but_passes_speech() -> None:
+    """真实房间里底噪就有 150~350，固定阈值挡不住；自适应门控才管用。"""
+    gate = client_audio.EnergyGate()
+    noise = struct.pack("<16000h", *([300] * 16000))
+    speech = struct.pack("<16000h", *([2600] * 16000))
+
+    assert gate.accept(noise) is False, "第一块只是建立底噪基准，不应上传"
+    assert gate.accept(noise) is False, "稳态噪声应一直被挡掉"
+    assert gate.accept(speech) is True, "明显高于底噪的片段应放行"
+    assert gate.accept(noise) is False, "说话声结束后应重新判为噪声"
+    assert 240 <= gate.floor <= 420, f"底噪估计应接近 300，实际 {gate.floor}"

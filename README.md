@@ -8,11 +8,11 @@ Docker 服务端负责鉴权、意图识别、天气时间提醒等工具调用�
 - **服务端**：一条 `docker compose up -d` 起服务，**compose 自包含，不需要 `.env`**
 - **语音**：语音合成零配置可用（内置免费 Edge 语音）；语音识别填一个免费云接口即可
 
-> 当前版本 **v1.6.2**｜镜像 `utterblueme/dxa-server:v1.6.2`（约 180 MB）｜客户端 `DXA-Windows-Client-v1.6.2.zip`
+> 当前版本 **v1.6.3**｜镜像 `utterblueme/dxa-server:v1.6.3`（约 180 MB）｜客户端 `DXA-Windows-Client-v1.6.3.zip`
 >
 > 需求依据 [`docs/软件开发任务书.md`](docs/软件开发任务书.md)，逐条实现情况见 [`docs/需求实现对照.md`](docs/需求实现对照.md)。
 
-> **v1.6.2 部署要点**：CORS 默认只放行本机，公网部署请把 `DXA_CORS_ORIGINS` 改成实际域名；
+> **v1.6.3 部署要点**：CORS 默认只放行本机，公网部署请把 `DXA_CORS_ORIGINS` 改成实际域名；
 > 第三方密钥用 AES-GCM 加密落库，如需换主密钥请同时设置 `DXA_CREDENTIAL_PREVIOUS_KEYS` 以解密历史数据；
 > Home Assistant 实体同步后需在 Web 控制台「系统运维 → 用户设备」显式分配，其他用户看不到未分配的实体；
 > 短信开发模式仅限本机联调，公网请接入真实网关并保持 `DXA_SMS_ALLOW_UNKNOWN=0`。
@@ -118,7 +118,7 @@ Web 控制台（浏览器打开 `http://<服务器IP>:8000/`，飞牛等 NAS 部
 ```yaml
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.6.2
+    image: utterblueme/dxa-server:v1.6.3
     container_name: dxa-server
     restart: unless-stopped
 
@@ -130,7 +130,7 @@ services:
     environment:
       # ── 必改：令牌签名与凭证加密密钥（openssl rand -hex 32 生成，改完别再改）──
       DXA_SECRET_KEY: ""          # 留空自动生成随机密钥，建议改成 openssl rand -hex 32
-      DXA_VERSION: "1.6.2"        # 必须与 image tag 一致；后续版本起可留空
+      DXA_VERSION: "1.6.3"        # 必须与 image tag 一致；后续版本起可留空
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
       DXA_CORS_ORIGINS: "*"
@@ -182,7 +182,7 @@ volumes:
 ```bash
 docker compose up -d
 docker compose ps                       # dxa-server 状态应为 Up (healthy)
-curl http://127.0.0.1:8000/healthz      # {"status":"ok","service":"dxa-server","version":"1.6.2",...}
+curl http://127.0.0.1:8000/healthz      # {"status":"ok","service":"dxa-server","version":"1.6.3",...}
 ```
 
 浏览器打开 `http://<服务器IP>:8000/` 就是登录页。
@@ -205,9 +205,9 @@ docker run -d --name dxa-server \
   --restart unless-stopped \
   -p 8000:8000 \
   -e DXA_SECRET_KEY="$(openssl rand -hex 32)" \
-  -e DXA_VERSION=1.6.2 \
+  -e DXA_VERSION=1.6.3 \
   -v dxa-data:/app/data \
-  utterblueme/dxa-server:v1.6.2
+  utterblueme/dxa-server:v1.6.3
 ```
 
 长期使用建议还是用 compose：升级、改参数、看健康状态都更省事。
@@ -244,16 +244,16 @@ docker build -t dxa-server:local ./server
 ## 安装 Windows 客户端
 
 1. 打开 [Releases](https://github.com/utterblue/DXA/releases)，下载最新版本的
-   `DXA-Windows-Client-v1.6.2.zip`。
+   `DXA-Windows-Client-v1.6.3.zip`。
 2. 解压到任意目录（建议不要放 `C:\Program Files`，避免权限问题），双击 `DXA-Client.exe`。
    首次运行若提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。
 3. 登录页填服务端地址、账号、密码；没有账号点「注册」。
 4. 首次登录会引导配置：所在城市（省/市/县区，可拼音搜索）、常用地点、语言、音色、唤醒词、快捷键。
 5. 之后点麦克风按钮或按快捷键说话；关闭窗口会缩到托盘，托盘菜单可显示/退出。
 
-校验值（v1.6.2）：压缩包 `DXA-Windows-Client-v1.6.2.zip` SHA-256
-`c559d9374ad2cc3f7fc0e14fa3078f2a1dfd040d6f9116621f9b8a1a1e360add`，约 19 MB
-（`DXA-Client.exe` MD5 `bf969a78a077529548858b20f948fb96`）。
+校验值（v1.6.3）：压缩包 `DXA-Windows-Client-v1.6.3.zip` SHA-256
+`2d76b6cf1370d2beb99cfb8745868f4fc5e8726b1ac7ad341b9da8cf975067c1`，约 19 MB
+（`DXA-Client.exe` MD5 `0278e2f99d548abcc4ba990b1e411caa`）。
 
 源码运行客户端（需 Python 3.10+，图形桌面）：
 
@@ -271,7 +271,7 @@ client\run_client.bat
 | 变量 | 默认 | 用途 |
 |---|---|---|
 | `DXA_SECRET_KEY` | 自动生成 | 令牌签名与凭证加密；未设置时自动生成随机值存入 `data/secret.key`。**改了就要求所有账号重新登录** |
-| `DXA_VERSION` | `1.6.2` | 版本号；必须与 image tag 一致，后续版本起可留空 |
+| `DXA_VERSION` | `1.6.3` | 版本号；必须与 image tag 一致，后续版本起可留空 |
 | `DXA_TOKEN_TTL` | `7200` | 登录令牌有效期（秒） |
 | `DXA_ADMIN_USER` | `admin` | 运维接口管理员账号名；该名字只能在初始化（库中无账号）时注册，防止被抢注 |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，对外开放时建议收紧 |
@@ -425,14 +425,14 @@ python tests/nas_smoke.py http://<服务器IP>:8000
 代码改完后，一条命令完成「打包客户端 → 提交 → 打标签 → 推送 → 发布 Release → 上传资产」：
 
 ```bash
-# 完整流程：重新打包 exe、生成 zip、commit、tag v1.6.2、push、建 Release 并上传
-python tools/release.py --version 1.6.2
+# 完整流程：重新打包 exe、生成 zip、commit、tag v1.6.3、push、建 Release 并上传
+python tools/release.py --version 1.6.3
 
 # 复用已经打好的 dist\DXA-Client.exe（改的只是服务端时最省事）
-python tools/release.py --version 1.6.2 --skip-build
+python tools/release.py --version 1.6.3 --skip-build
 
 # 只看会做什么，不动任何东西
-python tools/release.py --version 1.6.2 --dry-run
+python tools/release.py --version 1.6.3 --dry-run
 ```
 
 可选参数：`--no-commit`（只打标签）、`--no-push`（不推送）、`--force-tag`（覆盖同名标签）、

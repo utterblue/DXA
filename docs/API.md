@@ -1,4 +1,4 @@
-# DXA 服务端接口说明（v1.6.2）
+# DXA 服务端接口说明（v1.6.3）
 
 - 基地址：`http://<host>:<port>`
 - 认证：除 `auth/*`、`/healthz` 外均需请求头 `Authorization: Bearer <access_token>`

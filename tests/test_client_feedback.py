@@ -174,3 +174,50 @@ def test_ui_queue_does_not_swallow_errors() -> None:
     source = (CLIENT / "dxa_client.py").read_text(encoding="utf-8")
     block = source.split("def _drain_ui_queue", 1)[1].split("def ", 1)[0]
     assert "traceback.print_exc()" in block
+
+
+def _wake_app(uploads: list, gate_hit: bool = True):
+    import audio
+
+    return types.SimpleNamespace(
+        cfg={"wake_enabled": True, "token": "t", "wake_word": "老虎同学",
+             "wake_local_gate": True},
+        listening=False,
+        speaking=False,
+        _wake_paused=False,
+        _wake_pause_until=0.0,
+        wake_energy=audio.EnergyGate(),
+        wake_gate=types.SimpleNamespace(detect=lambda _wav: gate_hit),
+        api=types.SimpleNamespace(
+            wake_check=lambda word, wav: uploads.append((word, len(wav))) or {"matched": False}),
+        post=lambda callback: callback(),
+    )
+
+
+def test_wake_chunk_drops_silence_before_upload() -> None:
+    """v1.6.3：静音片段不再每 3 秒上传一次，只有有能量的片段才送云端唤醒。"""
+    _install_tk_stub()
+    import dxa_client
+
+    uploads: list = []
+    app = _wake_app(uploads)
+    dxa_client.DxaApp._on_wake_chunk(app, b"\x00\x00" * 48000, 16000)
+    assert uploads == [], "静音片段不应上传"
+
+    loud_pcm = b"".join(int(2500).to_bytes(2, "little", signed=True) for _ in range(16000))
+    dxa_client.DxaApp._on_wake_chunk(app, loud_pcm, 16000)
+    assert len(uploads) == 1, "有能量的片段应上传唤醒检测"
+    assert uploads[0][0] == "老虎同学"
+
+
+def test_wake_chunk_is_dropped_while_speaking() -> None:
+    """自播报期间不做唤醒检测，避免把自己的回声当成唤醒词。"""
+    _install_tk_stub()
+    import dxa_client
+
+    uploads: list = []
+    app = _wake_app(uploads)
+    app.speaking = True
+    pcm = b"".join(int(2500).to_bytes(2, "little", signed=True) for _ in range(16000))
+    dxa_client.DxaApp._on_wake_chunk(app, pcm, 16000)
+    assert uploads == []
