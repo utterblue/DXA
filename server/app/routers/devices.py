@@ -16,14 +16,17 @@ from ..schemas import DeviceAuthRequest, DeviceControlRequest, DeviceReportReque
 from ..security import encrypt_credential
 
 router = APIRouter(prefix="/api/v1/device", tags=["device"])
-_QR_SESSIONS: dict[str, dict] = {}
 
 
 @router.get("/qr")
 def device_qr(user=Depends(current_user)):
-    """生成扫码授权会话（演示环境返回本地授权码，真实环境替换为米家 OAuth 二维码）。"""
-    code = "DXA-" + secrets.token_hex(4).upper()
-    _QR_SESSIONS[code] = {"user_id": user["id"], "expires_at": time.time() + 300}
+    """生成扫码授权会话，落库保存，多副本部署也能共享。"""
+    code = "DXA-" + secrets.token_hex(8).upper()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO device_auth_sessions (code,user_id,expires_at,used,created_at) "
+            "VALUES (?,?,?,0,?)", (code, user["id"], int(time.time()) + 300, now_iso())
+        )
     return {
         "code": code,
         "expires_in": 300,
@@ -37,13 +40,21 @@ def device_qr(user=Depends(current_user)):
 @router.post("/auth")
 def device_auth(body: DeviceAuthRequest, user=Depends(current_user)):
     code = (body.code or "").strip()
-    session = _QR_SESSIONS.pop(code, None)
-    if session and session["user_id"] != user["id"]:
-        raise HTTPException(403, "授权码不属于当前账号")
-    if not session and len(code) < 4:
+    if not code:
         raise HTTPException(400, "授权码无效")
-    expires = f"{now_iso()[:10]}T23:59:59+00:00"
     with get_conn() as conn:
+        session = conn.execute(
+            "SELECT * FROM device_auth_sessions WHERE code=?", (code,)
+        ).fetchone()
+        if not session:
+            raise HTTPException(400, "授权码无效或已过期")
+        if session["user_id"] != user["id"]:
+            raise HTTPException(403, "授权码不属于当前账号")
+        if session["used"] or session["expires_at"] < int(time.time()):
+            raise HTTPException(400, "授权码已使用或已过期")
+        conn.execute("UPDATE device_auth_sessions SET used=1 WHERE code=?", (code,))
+
+        expires = f"{now_iso()[:10]}T23:59:59+00:00"
         if devices.demo_enabled():
             for index, device in enumerate(devices.DEVICE_CATALOG.values()):
                 conn.execute(
@@ -51,6 +62,10 @@ def device_auth(body: DeviceAuthRequest, user=Depends(current_user)):
                     "VALUES (?,?,?,?,?,?,?,?)",
                     (uuid.uuid4().hex, user["id"], device["id"], device["name"], device["room"],
                      encrypt_credential(f"mock-token-{code}-{index}"), expires, now_iso()),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO user_device_acl (user_id,device_id,source,created_at) "
+                    "VALUES (?,?,'demo',?)", (user["id"], device["id"], now_iso())
                 )
     devices.ensure_user_devices(user["id"])
     scope = "demo+home-assistant" if devices.demo_enabled() else "home-assistant"
@@ -94,14 +109,9 @@ def device_status(device_id: Optional[str] = Query(default=None), user=Depends(c
 
 @router.post("/control")
 def device_control(body: DeviceControlRequest, user=Depends(current_user)):
-    # Home Assistant 设备接入即授权；演示设备仍需先扫码授权
-    if not str(body.device_id).startswith("ha:"):
-        with get_conn() as conn:
-            allowed = conn.execute(
-                "SELECT 1 FROM device_auth WHERE user_id=? AND device_id=?", (user["id"], body.device_id)
-            ).fetchone()
-        if not allowed:
-            raise HTTPException(403, "设备未授权，请先在设备页完成扫码授权")
+    # 含 HA 设备在内的所有设备都走统一 ACL；核心层还会再校验一次。
+    if not devices.is_device_allowed(user["id"], body.device_id):
+        raise HTTPException(403, "设备未授权给当前账号")
     result = devices.control_device(user["id"], body.device_id, body.action, body.value)
     write_log(user["id"], f"控制 {body.device_id} {body.action} {body.value or ''}", "", "device",
               result.get("message", ""), 0, "success" if result["ok"] else "failed", result)
@@ -112,6 +122,8 @@ def device_control(body: DeviceControlRequest, user=Depends(current_user)):
 
 @router.post("/report")
 def device_report(body: DeviceReportRequest, user=Depends(current_user)):
+    if not devices.is_device_allowed(user["id"], body.device_id):
+        raise HTTPException(403, "设备未授权给当前账号")
     payload = {
         "device_id": body.device_id, "action": body.action, "value": body.value,
         "status": body.status, "detail": body.detail,

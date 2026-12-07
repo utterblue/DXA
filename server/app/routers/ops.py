@@ -17,18 +17,32 @@ START_TIME = time.time()
 
 
 def _is_admin(user: dict) -> bool:
-    if user.get("username") == config.ADMIN_USERNAME:
+    """管理员身份来自数据库显式字段，不再靠用户名/注册顺序推断。"""
+    if bool(user.get("is_admin")) or user.get("username") == config.ADMIN_USERNAME:
         return True
+    # 兼容旧库：没有任何显式管理员时，仍沿用“最早注册账号”兜底。
     with get_conn() as conn:
-        earliest = conn.execute(
-            "SELECT id FROM users ORDER BY created_at ASC LIMIT 1"
-        ).fetchone()
-    return bool(earliest and earliest["id"] == user["id"])
+        row = conn.execute("SELECT is_admin FROM users WHERE id=?", (user.get("id"),)).fetchone()
+        if row and row["is_admin"]:
+            return True
+        admins = conn.execute("SELECT COUNT(*) FROM users WHERE is_admin=1").fetchone()[0]
+        if admins:
+            return False
+        earliest = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
+    return bool(earliest and earliest["id"] == user.get("id"))
 
 
 def _require_admin(user: dict) -> None:
     if not _is_admin(user):
-        raise HTTPException(403, "需要管理员权限（首个注册账号）")
+        raise HTTPException(403, "需要管理员权限")
+
+
+def _audit(actor: str, action: str, target: str = "", detail: str = "") -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO audit_logs (id,actor,action,target,detail,created_at) VALUES (?,?,?,?,?,?)",
+            (time.time_ns().__str__(), actor, action, target[:100], detail[:500], now_iso()),
+        )
 
 
 @router.get("/capabilities")
@@ -138,6 +152,45 @@ def resolve_alert(alert_id: str, user=Depends(current_user)):
     with get_conn() as conn:
         conn.execute("UPDATE alerts SET resolved=1 WHERE id=?", (alert_id,))
     return {"ok": True}
+
+
+@router.get("/users")
+def list_users(user=Depends(current_user)):
+    _require_admin(user)
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id,username,is_admin,token_version,created_at FROM users ORDER BY created_at"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.put("/users/{user_id}/role")
+def set_user_role(user_id: str, is_admin: bool, user=Depends(current_user)):
+    """显式授予/收回管理员角色，写入审计日志。"""
+    _require_admin(user)
+    with get_conn() as conn:
+        target = conn.execute("SELECT id FROM users WHERE id=?", (user_id,)).fetchone()
+        if not target:
+            raise HTTPException(404, "用户不存在")
+        admins = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE is_admin=1 AND id<>?", (user_id,)
+        ).fetchone()[0]
+        if admins == 0 and not is_admin:
+            raise HTTPException(400, "至少保留一名管理员")
+        conn.execute("UPDATE users SET is_admin=?, token_version=token_version+1 WHERE id=?",
+                     (1 if is_admin else 0, user_id))
+    _audit(user["id"], "set_role", user_id, f"is_admin={is_admin}")
+    return {"ok": True, "user_id": user_id, "is_admin": bool(is_admin)}
+
+
+@router.get("/audit")
+def audit_logs(limit: int = Query(100, ge=1, le=500), user=Depends(current_user)):
+    _require_admin(user)
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 @router.get("/metrics", response_class=PlainTextResponse)

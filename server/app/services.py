@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from collections import OrderedDict
 import hashlib
 import io
 import json
@@ -121,8 +122,25 @@ def wake_match(word: str, text: str) -> tuple[bool, str]:
 # 时间与日历
 # --------------------------------------------------------------------------
 
-def _tz(city: str):
-    name = config.CITY_TIMEZONES.get(city, config.DEFAULT_TIMEZONE)
+def _tz(city: str, code: str = ""):
+    """按行政区编码/区划库解析时区，避免完整区县名或境外城市误用中国时区。"""
+    name = ""
+    loc = regions.resolve(code) if code else None
+    if loc:
+        province = loc.get("province") or ""
+        city_name = loc.get("city") or ""
+        if "香港" in province or "香港" in city_name:
+            name = "Asia/Hong_Kong"
+        elif "澳门" in province or "澳门" in city_name:
+            name = "Asia/Macao"
+        elif "台湾" in province:
+            name = "Asia/Taipei"
+        else:
+            name = (config.CITY_TIMEZONES.get(city_name)
+                    or config.CITY_TIMEZONES.get(province)
+                    or config.DEFAULT_TIMEZONE)
+    else:
+        name = config.CITY_TIMEZONES.get(city, config.DEFAULT_TIMEZONE)
     try:
         return ZoneInfo(name)
     except Exception:  # noqa: BLE001 - 精简镜像可能缺少 tzdata
@@ -130,8 +148,8 @@ def _tz(city: str):
         return _timezone(timedelta(hours=8), name)
 
 
-def get_time(city: str) -> dict:
-    now = datetime.now(_tz(city))
+def get_time(city: str, code: str = "") -> dict:
+    now = datetime.now(_tz(city, code))
     weekdays = ["一", "二", "三", "四", "五", "六", "日"]
     return {
         "city": city,
@@ -150,8 +168,8 @@ FIXED_HOLIDAYS = {
 }
 
 
-def get_calendar(city: str) -> dict:
-    now = datetime.now(_tz(city))
+def get_calendar(city: str, code: str = "") -> dict:
+    now = datetime.now(_tz(city, code))
     holiday = FIXED_HOLIDAYS.get((now.month, now.day))
     days_to_weekend = (5 - now.weekday()) % 7
     next_day = now + timedelta(days=1)
@@ -573,7 +591,9 @@ def transcribe(audio: bytes, filename: str = "audio.wav") -> str:
             "服务端未配置语音识别。请在 Web 控制台「系统配置 → 语音识别」填写接口地址与 API Key"
             "（免费可用：硅基流动 SenseVoiceSmall 或 Groq whisper-large-v3-turbo）"
         )
-    digest = hashlib.sha256(audio).hexdigest()[:32]
+    model = str(cfg.get("model") or "whisper-1")
+    # 缓存键必须包含模型与接口，换模型后不能用旧转写结果。
+    digest = hashlib.sha256(f"{base}|{model}|".encode("utf-8") + audio).hexdigest()[:32]
     cache_file = _cache_path("asr", digest + ".json")
     if cache_file.exists():
         try:
@@ -581,7 +601,6 @@ def transcribe(audio: bytes, filename: str = "audio.wav") -> str:
         except Exception:  # noqa: BLE001
             pass
 
-    model = cfg.get("model") or "whisper-1"
     try:
         text = _provider_transcribe(base, key, model, audio, filename)
     except Exception as exc:  # noqa: BLE001 - 外部服务异常要转成可读信息
@@ -612,9 +631,24 @@ def _demo_wav() -> bytes:
     return buf.getvalue()
 
 
-_TTS_MEMORY: dict[str, tuple[bytes, str, str]] = {}
+_TTS_MEMORY_MAX = 128  # 约 128 段音频，避免长时间运行内存无限增长
+_TTS_MEMORY: "OrderedDict[str, tuple[bytes, str, str]]" = OrderedDict()
 _EDGE_VOICE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$")
 _TTS_LAST_ERROR = ""
+
+
+def _tts_mem_get(key: str):
+    if key not in _TTS_MEMORY:
+        return None
+    _TTS_MEMORY.move_to_end(key)
+    return _TTS_MEMORY[key]
+
+
+def _tts_mem_set(key: str, value) -> None:
+    _TTS_MEMORY[key] = value
+    _TTS_MEMORY.move_to_end(key)
+    while len(_TTS_MEMORY) > _TTS_MEMORY_MAX:
+        _TTS_MEMORY.popitem(last=False)
 
 
 def _edge_voice(voice: str) -> str:
@@ -672,8 +706,9 @@ def synthesize(text: str) -> tuple[bytes, str, str]:
 
     engine = "provider" if (base and api_key) else "edge"
     key = hashlib.sha256(f"{engine}|{model}|{voice}|{text[:1000]}".encode("utf-8")).hexdigest()[:32]
-    if key in _TTS_MEMORY:
-        return _TTS_MEMORY[key]
+    cached = _tts_mem_get(key)
+    if cached is not None:
+        return cached
 
     meta_file = _cache_path("tts", key + ".json")
     audio_file = _cache_path("tts", key + ".bin")
@@ -681,7 +716,7 @@ def synthesize(text: str) -> tuple[bytes, str, str]:
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
             result = (audio_file.read_bytes(), meta.get("type", "audio/mpeg"), "cache")
-            _TTS_MEMORY[key] = result
+            _tts_mem_set(key, result)
             return result
         except Exception:  # noqa: BLE001
             pass
@@ -725,7 +760,7 @@ def synthesize(text: str) -> tuple[bytes, str, str]:
             )
         except OSError:
             pass
-    _TTS_MEMORY[key] = result
+    _tts_mem_set(key, result)
     return result
 
 
@@ -778,7 +813,7 @@ def get_traffic(city: str, road: str = "", code: str = "") -> dict:
         except Exception as exc:  # noqa: BLE001
             return {"city": city, "city_short": short, "road": road,
                     "source": "fallback", "error": str(exc)[:120]}
-    now = datetime.now(_tz(short))
+    now = datetime.now(_tz(short, code))
     peak = now.weekday() < 5 and (7 <= now.hour <= 9 or 17 <= now.hour <= 19)
     return {
         "city": city, "city_short": short, "road": road, "source": "estimate",
@@ -789,7 +824,7 @@ def get_traffic(city: str, road: str = "", code: str = "") -> dict:
 
 def get_restriction(city: str, plate: str = "", code: str = "") -> dict:
     short = _city_short(city, code)
-    now = datetime.now(_tz(short))
+    now = datetime.now(_tz(short, code))
     rules = config.RESTRICTION_RULES.get(short)
     if short not in config.RESTRICTION_CITIES:
         return {"city": city, "city_short": short, "restricted": False, "supported": False,
@@ -826,8 +861,8 @@ def find_phone(phone_hint: str = "") -> dict:
 # 时间表达解析（提醒/闹钟）
 # --------------------------------------------------------------------------
 
-def parse_due_time(text: str, city: str) -> Optional[datetime]:
-    now = datetime.now(_tz(city))
+def parse_due_time(text: str, city: str, code: str = "") -> Optional[datetime]:
+    now = datetime.now(_tz(city, code))
     base = now
     if "后天" in text:
         base = now + timedelta(days=2)

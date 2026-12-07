@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from .. import homeassistant, services, settings
+from .. import devices, homeassistant, services, settings
 from ..deps import current_user
 from .ops import _is_admin, _require_admin
 
@@ -111,5 +111,42 @@ def sync_home_assistant(user=Depends(current_user)):
 @router.get("/settings/ha/entities")
 def list_ha_entities(user=Depends(current_user)):
     _require_admin(user)
-    devices = homeassistant.load_devices() if homeassistant.is_enabled() else []
-    return {"count": len(devices), "items": devices}
+    items = homeassistant.load_devices() if homeassistant.is_enabled() else []
+    return {"count": len(items), "items": items}
+
+
+@router.put("/users/{user_id}/devices/{device_id}")
+def assign_user_device(user_id: str, device_id: str, user=Depends(current_user)):
+    """管理员把设备（尤其是 HA 实体）显式分配给某个用户。"""
+    _require_admin(user)
+    from ..db import get_conn
+
+    with get_conn() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone():
+            raise HTTPException(404, "用户不存在")
+    source = "ha" if str(device_id).startswith("ha:") else "demo"
+    if not devices.assign_device(user_id, device_id, source):
+        raise HTTPException(404, "设备不存在")
+    _audit_device(user["id"], "assign_device", user_id, device_id)
+    return {"ok": True, "user_id": user_id, "device_id": device_id, "source": source}
+
+
+@router.delete("/users/{user_id}/devices/{device_id}")
+def revoke_user_device(user_id: str, device_id: str, user=Depends(current_user)):
+    """管理员收回设备归属，立即生效于控制、场景与语音入口。"""
+    _require_admin(user)
+    if not devices.unassign_device(user_id, device_id):
+        raise HTTPException(404, "该用户未持有此设备")
+    _audit_device(user["id"], "revoke_device", user_id, device_id)
+    return {"ok": True, "user_id": user_id, "device_id": device_id}
+
+
+def _audit_device(actor: str, action: str, target: str, detail: str) -> None:
+    from ..db import get_conn, now_iso
+    import uuid
+
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO audit_logs (id,actor,action,target,detail,created_at) VALUES (?,?,?,?,?,?)",
+            (uuid.uuid4().hex, actor, action, target, detail, now_iso()),
+        )

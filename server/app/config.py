@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = BASE_DIR.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+from version import APP_VERSION as _APP_VERSION  # noqa: E402
 DATA_DIR = Path(os.getenv("DXA_DATA_DIR", str(BASE_DIR / "data")))
 DATABASE_PATH = DATA_DIR / "dxa.db"
 CACHE_DIR = DATA_DIR / "cache"
@@ -43,9 +48,20 @@ def _load_secret_key(data_dir: Path = DATA_DIR) -> str:
 
 SECRET_KEY = _load_secret_key()
 ACCESS_TOKEN_TTL = int(os.getenv("DXA_TOKEN_TTL", "7200"))
-CORS_ORIGINS = [o.strip() for o in os.getenv("DXA_CORS_ORIGINS", "*").split(",") if o.strip()]
+# 密钥轮换：旧主密钥只用于解密历史凭证，新凭证始终用 SECRET_KEY 加密。
+CREDENTIAL_PREVIOUS_KEYS = [
+    k.strip() for k in os.getenv("DXA_CREDENTIAL_PREVIOUS_KEYS", "").split(",") if k.strip()
+]
 
-APP_VERSION = os.getenv("DXA_VERSION", "1.5.1")
+# CORS 默认只放行本机；公网部署请显式填自己的域名。通配符与 credentials 不共存。
+CORS_ORIGINS = [
+    o.strip() for o in os.getenv(
+        "DXA_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000"
+    ).split(",") if o.strip()
+]
+CORS_ALLOW_CREDENTIALS = "*" not in CORS_ORIGINS
+
+APP_VERSION = os.getenv("DXA_VERSION", _APP_VERSION)
 ADMIN_USERNAME = os.getenv("DXA_ADMIN_USER", "admin")
 
 GEO_API = "https://geocoding-api.open-meteo.com/v1/search"
@@ -77,6 +93,14 @@ SMS_PROVIDER = os.getenv("DXA_SMS_PROVIDER", "").rstrip("/")
 SMS_API_KEY = os.getenv("DXA_SMS_API_KEY", "")
 SMS_DEV_MODE = os.getenv("DXA_SMS_DEV_MODE", "0") == "1"
 SMS_CODE_TTL = int(os.getenv("DXA_SMS_CODE_TTL", "300"))
+# 生产默认禁止未知手机号自动注册，需先用账号密码注册并绑定手机号。
+SMS_ALLOW_UNKNOWN = os.getenv("DXA_SMS_ALLOW_UNKNOWN", "0") == "1"
+SMS_MAX_ATTEMPTS = int(os.getenv("DXA_SMS_MAX_ATTEMPTS", "5"))
+SMS_ATTEMPT_WINDOW = int(os.getenv("DXA_SMS_ATTEMPT_WINDOW", "300"))
+SMS_SEND_PER_HOUR = int(os.getenv("DXA_SMS_SEND_PER_HOUR", "10"))
+
+# 本地唤醒词门控：开启后客户端只在本地命中唤醒词时上传音频做云端识别。
+WAKE_WORD_LOCAL = os.getenv("DXA_WAKE_WORD_LOCAL", "1") != "0"
 
 # 路况查询（可选，高德/百度等兼容 JSON 网关）；未配置时按规则给出提示
 TRAFFIC_API = os.getenv("DXA_TRAFFIC_API", "").rstrip("/")

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Dict, Iterable
 
-from .config import DATABASE_PATH
+from .config import ADMIN_USERNAME, DATABASE_PATH
 
 
 def now_iso() -> str:
@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS users (
     dnd_start TEXT NOT NULL DEFAULT '',
     dnd_end TEXT NOT NULL DEFAULT '',
     voiceprints TEXT NOT NULL DEFAULT '[]',
+    token_version INTEGER NOT NULL DEFAULT 0,
+    is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -68,6 +70,47 @@ CREATE TABLE IF NOT EXISTS sms_codes (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sms_phone ON sms_codes(phone, purpose);
+
+-- 短信发送与验证尝试：按手机号/IP 限流，错误次数达到阈值即作废验证码
+CREATE TABLE IF NOT EXISTS sms_attempts (
+    id TEXT PRIMARY KEY,
+    phone TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sms_attempts_phone ON sms_attempts(phone, kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_sms_attempts_ip ON sms_attempts(ip, kind, created_at);
+
+-- 扫码授权会话落库，替代进程内字典，多副本部署也能共享
+CREATE TABLE IF NOT EXISTS device_auth_sessions (
+    code TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+-- 用户与设备的显式归属关系：演示设备自动分配，HA 设备由管理员分配
+CREATE TABLE IF NOT EXISTS user_device_acl (
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'demo',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, device_id)
+);
+
+-- 权限变更审计
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS command_logs (
     id TEXT PRIMARY KEY,
@@ -217,6 +260,8 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "dnd_end": "TEXT NOT NULL DEFAULT ''",
         "voiceprints": "TEXT NOT NULL DEFAULT '[]'",
         "city_code": "TEXT NOT NULL DEFAULT ''",
+        "token_version": "INTEGER NOT NULL DEFAULT 0",
+        "is_admin": "INTEGER NOT NULL DEFAULT 0",
     },
     "command_logs": {
         "conversation_id": "TEXT NOT NULL DEFAULT ''",
@@ -257,11 +302,40 @@ def _backfill_city_codes(conn) -> None:
             conn.execute("UPDATE users SET city_code=? WHERE id=?", (loc["code"][:12], row["id"]))
 
 
+def _backfill_admin_roles(conn) -> None:
+    """把历史“用户名/最早注册”推断出的管理员固化为显式角色字段。"""
+    row = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
+    earliest = row["id"] if row else ""
+    conn.execute(
+        "UPDATE users SET is_admin=1 WHERE lower(username)=lower(?)", (ADMIN_USERNAME,)
+    )
+    if earliest:
+        conn.execute(
+            "UPDATE users SET is_admin=1 WHERE id=? AND NOT EXISTS "
+            "(SELECT 1 FROM users WHERE is_admin=1)", (earliest,)
+        )
+
+
+def _seed_device_acl(conn) -> None:
+    """升级兼容：老版本所有用户都能看到演示设备，迁移后保留这份可见性；
+    Home Assistant 实体不再自动授权，必须由管理员显式分配。"""
+    from .devices import DEVICE_CATALOG  # 延迟导入避免循环依赖
+
+    for row in conn.execute("SELECT id FROM users").fetchall():
+        for device in DEVICE_CATALOG.values():
+            conn.execute(
+                "INSERT OR IGNORE INTO user_device_acl (user_id,device_id,source,created_at) "
+                "VALUES (?,?,'demo',?)", (row["id"], device["id"], now_iso())
+            )
+
+
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
         _backfill_city_codes(conn)
+        _backfill_admin_roles(conn)
+        _seed_device_acl(conn)
         # 依赖迁移后列的索引在此创建，避免旧库升级时报错。
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL"

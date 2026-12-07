@@ -214,6 +214,13 @@ def test_ha_sync_control_and_voice(admin, ha_base) -> None:
     assert sync["count"] == 4, sync                # sensor 被过滤
     assert sync["total_entities"] == 5
 
+    # 1.6.0 起 HA 实体必须显式分配给用户，不再全局可见
+    entities = client.get("/api/v1/admin/settings/ha/entities", headers=headers).json()["items"]
+    for item in entities:
+        assigned = client.put(f"/api/v1/admin/users/{admin['user_id']}/devices/{item['id']}",
+                              headers=headers)
+        assert assigned.status_code == 200, assigned.text
+
     devices = client.get("/api/v1/device/list", headers=headers).json()
     assert len(devices) == 4 and all(d["source"] == "ha" for d in devices)
     light = next(d for d in devices if d["entity_id"] == "light.living_room")
@@ -221,7 +228,7 @@ def test_ha_sync_control_and_voice(admin, ha_base) -> None:
     ac = next(d for d in devices if d["entity_id"] == "climate.living_ac")
     assert ac["state"]["temperature"] == 26 and ac["state"]["mode"] == "制冷"
 
-    # 真实控制：HA 设备不需要扫码授权
+    # 真实控制：HA 设备已由管理员显式分配，无需扫码授权
     resp = client.post("/api/v1/device/control",
                        json={"device_id": "ha:light.bedroom_lamp", "action": "on"}, headers=headers)
     assert resp.status_code == 200 and resp.json()["state"]["on"] is True
@@ -255,7 +262,7 @@ def test_ha_sync_control_and_voice(admin, ha_base) -> None:
 
     unknown = client.post("/api/v1/device/control",
                           json={"device_id": "ha:light.not_exist", "action": "on"}, headers=headers)
-    assert unknown.status_code == 400
+    assert unknown.status_code in (400, 403)
 
 
 def test_demo_devices_can_be_turned_off(admin) -> None:

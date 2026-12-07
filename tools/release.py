@@ -3,7 +3,7 @@
 
 以后更新代码，只需改好代码、确认版本号，然后执行一次：
 
-    python tools/release.py --version 1.5.1
+    python tools/release.py --version 1.6.0
 
 它会自动完成：
   1. 用 PyInstaller 重新打包 client（可 --skip-build 复用现成 exe）
@@ -70,9 +70,11 @@ def run(cmd: list[str], check: bool = True, capture: bool = False) -> str:
 
 
 def detect_version() -> str:
-    text = (ROOT / "server" / "app" / "config.py").read_text(encoding="utf-8")
-    hit = re.search(r'DXA_VERSION",\s*"([0-9]+\.[0-9]+\.[0-9]+)"', text)
-    return hit.group(1) if hit else "0.0.0"
+    """版本号单一来源：根目录 version.py。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from version import APP_VERSION
+    return APP_VERSION
 
 
 def git(*args: str, check: bool = True) -> str:

@@ -11,7 +11,7 @@ from typing import Any
 
 from . import config
 from .db import get_conn, now_iso
-from .security import decrypt_credential, encrypt_credential
+from .security import CredentialError, decrypt_credential, encrypt_credential
 
 ENC_PREFIX = "enc:"
 CLEAR_TOKEN = "__CLEAR__"
@@ -150,10 +150,11 @@ def _load_raw(group: str) -> dict | None:
     for name in SECRET_FIELDS[group]:
         value = data.get(name, "")
         if isinstance(value, str) and value.startswith(ENC_PREFIX):
+            # 解密失败必须显式报错：静默清空会让配置“看起来没填”，掩盖密钥轮换事故。
             try:
                 data[name] = decrypt_credential(value[len(ENC_PREFIX):])
-            except Exception:  # noqa: BLE001
-                data[name] = ""
+            except CredentialError as exc:
+                raise CredentialError(f"{group}.{name} 凭证解密失败：{exc}") from exc
     return data
 
 

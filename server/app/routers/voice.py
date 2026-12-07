@@ -24,6 +24,7 @@ def capabilities(user=Depends(current_user)):
         "traffic": bool(traffic.get("api") and traffic.get("api_key")),
         "asr_engine": services.asr_engine(),
         "tts_engine": services.tts_engine(),
+        "wake_local_gate": config.WAKE_WORD_LOCAL,
     }
 
 

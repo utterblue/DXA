@@ -23,14 +23,18 @@ from tkinter import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR.parent))
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import version  # noqa: E402
 import audio  # noqa: E402
 import dialogs  # noqa: E402
 import hotkeys  # noqa: E402
 import media  # noqa: E402
 import store  # noqa: E402
+import wake  # noqa: E402
 from api import ApiClient, ApiError  # noqa: E402
 
 try:
@@ -50,7 +54,7 @@ except Exception:  # noqa: BLE001
     pystray = None
     Image = ImageDraw = None
 
-CLIENT_VERSION = "1.5.1"
+CLIENT_VERSION = version.APP_VERSION
 ACCENT = "#2563eb"
 MUTED = "#6b7280"
 BG = "#f4f6fb"
@@ -81,6 +85,7 @@ class DxaApp:
                              on_credentials=self._store_tokens)
         self.recorder = audio.Recorder()
         self.wake_recorder = audio.Recorder()  # 唤醒检测专用，避免与手动录音互相 stop
+        self.wake_gate = wake.LocalWakeGate()
         self.media = media.MediaPlayer(self.cfg.get("volume", 60), on_change=self._on_media_change)
         self.local_devices: dict[str, dict] = dict(store.cached_device_map(self.cfg))
         self.history: list[dict] = []
@@ -303,115 +308,11 @@ class DxaApp:
         self.chat_text.tag_config("speaker", foreground="#b45309", font=("Microsoft YaHei", 8))
 
     def _build_devices(self) -> None:
-        self.dev_view = Frame(self.body, bg=CARD)
-        head = Frame(self.dev_view, bg=CARD)
-        head.pack(fill=X, padx=14, pady=8)
-        Label(head, text="局域网设备", bg=CARD, fg="#111827",
-              font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
-        Label(head, text="双击行可开关设备", bg=CARD, fg=MUTED,
-              font=("Microsoft YaHei", 8)).pack(side=LEFT, padx=8)
-        Button(head, text="扫码授权", relief="flat", bg="#eef2ff", fg=ACCENT, cursor="hand2",
-               font=("Microsoft YaHei", 9), command=self.open_authorize).pack(side=RIGHT)
-        Button(head, text="场景", relief="flat", bg="#f3f4f6", fg="#374151", cursor="hand2",
-               font=("Microsoft YaHei", 9),
-               command=lambda: dialogs.open_scenes(self)).pack(side=RIGHT, padx=6)
-        Button(head, text="刷新", relief="flat", bg="#f3f4f6", fg="#374151", cursor="hand2",
-               font=("Microsoft YaHei", 9), command=self.refresh_devices).pack(side=RIGHT, padx=6)
-
-        columns = ("name", "room", "type", "state", "detail")
-        self.dev_tree = ttk.Treeview(self.dev_view, columns=columns, show="headings", height=8)
-        for key, label, width in (("name", "设备", 160), ("room", "房间", 80),
-                                  ("type", "类型", 80), ("state", "状态", 80),
-                                  ("detail", "参数", 240)):
-            self.dev_tree.heading(key, text=label)
-            self.dev_tree.column(key, width=width, anchor="w")
-        self.dev_tree.pack(fill=BOTH, expand=True, padx=14)
-        self.dev_tree.bind("<Double-1>", self.toggle_device)
-        self.dev_tree.bind("<<TreeviewSelect>>", self.on_device_select)
-
-        panel = Frame(self.dev_view, bg="#f8fafc", highlightbackground="#e5e7eb",
-                      highlightthickness=1)
-        panel.pack(fill=X, padx=14, pady=10)
-        self.dev_name = Label(panel, text="请选择设备查看控制项", bg="#f8fafc", fg="#111827",
-                              font=("Microsoft YaHei", 9, "bold"))
-        self.dev_name.pack(anchor="w", padx=10, pady=(8, 4))
-
-        row1 = Frame(panel, bg="#f8fafc")
-        row1.pack(fill=X, padx=10, pady=2)
-        self.switch_btn = Button(row1, text="开 / 关", relief="flat", bg="#eef2ff", fg=ACCENT,
-                                 font=("Microsoft YaHei", 9), cursor="hand2",
-                                 command=self.toggle_selected)
-        self.switch_btn.pack(side=LEFT, ipady=2)
-
-        self.bright_row = Frame(row1, bg="#f8fafc")
-        Label(self.bright_row, text="亮度", bg="#f8fafc", fg=MUTED,
-              font=("Microsoft YaHei", 8)).pack(side=LEFT, padx=(16, 4))
-        self.bright_scale = Scale(self.bright_row, from_=1, to=100, orient=HORIZONTAL,
-                                  bg="#f8fafc", highlightthickness=0, length=140, showvalue=True,
-                                  command=self.set_brightness)
-        self.bright_scale.pack(side=LEFT)
-        self.bright_row.pack(side=LEFT)
-
-        self.temp_row = Frame(row1, bg="#f8fafc")
-        Label(self.temp_row, text="温度", bg="#f8fafc", fg=MUTED,
-              font=("Microsoft YaHei", 8)).pack(side=LEFT, padx=(16, 4))
-        Button(self.temp_row, text="－", relief="flat", bg="#f3f4f6", cursor="hand2",
-               command=lambda: self.step_temperature(-1)).pack(side=LEFT)
-        self.temp_label = Label(self.temp_row, text="--", bg="#f8fafc", fg="#111827",
-                                font=("Microsoft YaHei", 9, "bold"), width=4)
-        self.temp_label.pack(side=LEFT)
-        Button(self.temp_row, text="＋", relief="flat", bg="#f3f4f6", cursor="hand2",
-               command=lambda: self.step_temperature(1)).pack(side=LEFT)
-        self.temp_row.pack(side=LEFT)
-
-        self.mode_row = Frame(row1, bg="#f8fafc")
-        Label(self.mode_row, text="模式", bg="#f8fafc", fg=MUTED,
-              font=("Microsoft YaHei", 8)).pack(side=LEFT, padx=(16, 4))
-        self.mode_box = ttk.Combobox(self.mode_row, values=[], width=8, state="readonly",
-                                     font=("Microsoft YaHei", 9))
-        self.mode_box.pack(side=LEFT)
-        self.mode_box.bind("<<ComboboxSelected>>", self.on_mode_change)
-        self.mode_row.pack(side=LEFT)
-
+        from device_panel import _build_devices
+        return _build_devices(self)
     def _build_reminders(self) -> None:
-        self.rem_view = Frame(self.body, bg=CARD)
-        head = Frame(self.rem_view, bg=CARD)
-        head.pack(fill=X, padx=14, pady=8)
-        Label(head, text="提醒与备忘", bg=CARD, fg="#111827",
-              font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
-        Button(head, text="管理", relief="flat", bg="#eef2ff", fg=ACCENT, cursor="hand2",
-               font=("Microsoft YaHei", 9),
-               command=lambda: dialogs.open_reminders(self)).pack(side=RIGHT)
-        Button(head, text="刷新", relief="flat", bg="#f3f4f6", fg="#374151", cursor="hand2",
-               font=("Microsoft YaHei", 9), command=self.refresh_reminders).pack(side=RIGHT, padx=6)
-
-        self.rem_tree = ttk.Treeview(self.rem_view, columns=("kind", "text", "due", "status"),
-                                     show="headings", height=8)
-        for key, label, width in (("kind", "类型", 80), ("text", "内容", 300),
-                                  ("due", "时间", 150), ("status", "状态", 80)):
-            self.rem_tree.heading(key, text=label)
-            self.rem_tree.column(key, width=width, anchor="w")
-        self.rem_tree.pack(fill=BOTH, expand=True, padx=14)
-
-        add_row = Frame(self.rem_view, bg=CARD)
-        add_row.pack(fill=X, padx=14, pady=10)
-        self.rem_entry = ttk.Entry(add_row, font=("Microsoft YaHei", 9))
-        self.rem_entry.pack(side=LEFT, fill=X, expand=True, ipady=4)
-        self.rem_entry.insert(0, "10 分钟后提醒我喝水")
-        Button(add_row, text="添加提醒", bg=ACCENT, fg="white", relief="flat", cursor="hand2",
-               font=("Microsoft YaHei", 9), command=self.add_reminder).pack(side=LEFT, padx=6, ipady=3)
-        Button(add_row, text="完成/删除", relief="flat", bg="#f3f4f6", fg="#374151",
-               cursor="hand2", font=("Microsoft YaHei", 9),
-               command=self.remove_reminder).pack(side=LEFT, ipady=3)
-
-        memo_head = Frame(self.rem_view, bg=CARD)
-        memo_head.pack(fill=X, padx=14, pady=(4, 2))
-        Label(memo_head, text="城市与状态", bg=CARD, fg=MUTED,
-              font=("Microsoft YaHei", 8)).pack(side=LEFT)
-        self.rem_stats = Label(memo_head, text="", bg=CARD, fg=MUTED,
-                               font=("Microsoft YaHei", 8))
-        self.rem_stats.pack(side=LEFT, padx=8)
-
+        from reminder_panel import _build_reminders
+        return _build_reminders(self)
     def _build_menu(self) -> None:
         self.menu = Menu(self.root, tearoff=0)
         self.menu.add_command(label="对话 / 历史", command=lambda: dialogs.open_history(self))
@@ -1000,172 +901,35 @@ class DxaApp:
     # 设备
     # ------------------------------------------------------------------
     def refresh_devices(self) -> None:
-        if not self.cfg.get("token"):
-            self.refresh_device_tree_offline()
-            return
-
-        def worker() -> None:
-            try:
-                items = self.api.devices()
-            except ApiError:
-                self.post(self.refresh_device_tree_offline)
-                return
-            store.cache_devices(self.cfg, items)
-            store.save_config(self.cfg)
-            self.local_devices = {d["id"]: d for d in items}
-            self.post(lambda: self._fill_device_tree(items))
-
-        threading.Thread(target=worker, daemon=True).start()
-
+        from device_panel import refresh_devices
+        return refresh_devices(self)
     def refresh_device_tree_offline(self) -> None:
-        items = []
-        for device_id, device in self.local_devices.items():
-            state = device.get("state") or {}
-            items.append({
-                "id": device_id, "name": device.get("name", device_id),
-                "room": device.get("room", ""), "type": device.get("type", ""),
-                "on": device.get("on", False), "state": state,
-                "online": device.get("online", True),
-                "capabilities": device.get("capabilities", ["on_off"]),
-                "status_text": "离线" if device.get("online") is False else "",
-            })
-        self._fill_device_tree(items)
-        self.tab_dev.configure(text=f"设备 {len(items)}")
-
+        from device_panel import refresh_device_tree_offline
+        return refresh_device_tree_offline(self)
     def _fill_device_tree(self, items: list[dict]) -> None:
-        for row in self.dev_tree.get_children():
-            self.dev_tree.delete(row)
-        for item in items:
-            state = item.get("state") or {}
-            detail = []
-            if state.get("on") is False:
-                detail.append("关闭")
-            if "brightness" in state:
-                detail.append(f"亮度{state['brightness']}%")
-            if "temperature" in state:
-                detail.append(f"{state['temperature']}℃")
-            if state.get("mode"):
-                detail.append(str(state["mode"]))
-            if "volume" in state:
-                detail.append(f"音量{state['volume']}%")
-            if "battery" in state:
-                detail.append(f"电量{state['battery']}%")
-            if not item.get("online", True):
-                detail.append("离线")
-            if item.get("source") == "ha":
-                detail.append("HA 真实设备")
-            elif item.get("source") == "demo":
-                detail.append("演示")
-            self.dev_tree.insert("", END, iid=item["id"], values=(
-                item.get("name", item["id"]), item.get("room", ""),
-                DEV_TYPE_LABELS.get(item.get("type", ""), item.get("type", "")),
-                "开启" if state.get("on") else "关闭",
-                " · ".join(detail)))
-        self.tab_dev.configure(text=f"设备 {len(items)}")
-        if self._selected_device and self.dev_tree.exists(self._selected_device):
-            self.dev_tree.selection_set(self._selected_device)
-            self.on_device_select()
-
+        from device_panel import _fill_device_tree
+        return _fill_device_tree(self, items)
     def on_device_select(self, _event=None) -> None:
-        selection = self.dev_tree.selection()
-        if not selection:
-            return
-        device_id = selection[0]
-        self._selected_device = device_id
-        device = self.local_devices.get(device_id, {})
-        state = device.get("state") or {}
-        caps = device.get("capabilities") or ["on_off"]
-        self.dev_name.configure(text=f"{device.get('name', device_id)}（{device.get('room', '')}）")
-        self.bright_row.pack_forget()
-        self.temp_row.pack_forget()
-        self.mode_row.pack_forget()
-        if "brightness" in caps:
-            self.bright_scale.set(int(state.get("brightness", 50)))
-            self.bright_row.pack(side=LEFT)
-        if "temperature" in caps:
-            self.temp_label.configure(text=str(state.get("temperature", "--")))
-            self.temp_row.pack(side=LEFT)
-        if "mode" in caps:
-            self.mode_box.configure(values=device.get("modes") or [])
-            self.mode_box.set(state.get("mode", ""))
-            self.mode_row.pack(side=LEFT)
-
+        from device_panel import on_device_select
+        return on_device_select(self, _event)
     def toggle_selected(self) -> None:
-        if not self._selected_device:
-            messagebox.showinfo("提示", "请先选择设备")
-            return
-        device = self.local_devices.get(self._selected_device, {})
-        action = "off" if (device.get("state") or {}).get("on") else "on"
-        self._send_control(self._selected_device, action)
-
+        from device_panel import toggle_selected
+        return toggle_selected(self)
     def toggle_device(self, _event=None) -> None:
-        selection = self.dev_tree.selection()
-        if not selection:
-            return
-        device = self.local_devices.get(selection[0], {})
-        action = "off" if (device.get("state") or {}).get("on") else "on"
-        self._send_control(selection[0], action)
-
+        from device_panel import toggle_device
+        return toggle_device(self, _event)
     def set_brightness(self, value) -> None:
-        if not self._selected_device:
-            return
-        target = int(float(value))
-        if getattr(self, "_bright_job", None):
-            try:
-                self.root.after_cancel(self._bright_job)
-            except Exception:  # noqa: BLE001
-                pass
-        self._bright_job = self.root.after(
-            350, lambda: self._send_control(self._selected_device, "set", target))
-
+        from device_panel import set_brightness
+        return set_brightness(self, value)
     def step_temperature(self, delta: int) -> None:
-        if not self._selected_device:
-            return
-        current = self.local_devices.get(self._selected_device, {}).get("state", {}).get("temperature", 26)
-        try:
-            current = int(current)
-        except (TypeError, ValueError):
-            current = 26
-        target = max(16, min(32, current + delta))
-        self._send_control(self._selected_device, "set", target)
-
+        from device_panel import step_temperature
+        return step_temperature(self, delta)
     def on_mode_change(self, _event=None) -> None:
-        if not self._selected_device:
-            return
-        mode = self.mode_box.get()
-        if mode:
-            self._send_control(self._selected_device, "set", mode)
-
+        from device_panel import on_mode_change
+        return on_mode_change(self, _event)
     def _send_control(self, device_id: str, action: str, value=None) -> None:
-        if not self.cfg.get("token"):
-            device = self.local_devices.setdefault(device_id, {"name": device_id, "state": {}})
-            state = device.setdefault("state", {})
-            state["on"] = action in ("on", "set")
-            if isinstance(value, int):
-                if "brightness" in state:
-                    state["brightness"] = value
-                elif "volume" in state:
-                    state["volume"] = value
-                elif "temperature" in state:
-                    state["temperature"] = value
-            if isinstance(value, str):
-                state["mode"] = value
-            self.refresh_device_tree_offline()
-            self._set_status("离线：已执行本地缓存设备指令", "#d97706")
-            return
-
-        def worker() -> None:
-            try:
-                self.api.control(device_id, action, value)
-                self.api.report(device_id, action, "success", "客户端局域网执行")
-            except ApiError as exc:
-                self.post(lambda: messagebox.showerror("控制失败", str(exc)))
-                return
-            self.post(self.refresh_devices)
-            self.post(lambda: self._set_status("设备已响应", "#16a34a"))
-
-        threading.Thread(target=worker, daemon=True).start()
-
+        from device_panel import _send_control
+        return _send_control(self, device_id, action, value)
     def open_web_console(self) -> None:
         """在浏览器打开服务端 Web 控制台，便于在电脑上改配置。"""
         base = str(self.cfg.get("server") or store.DEFAULT_SERVER).rstrip("/")
@@ -1223,106 +987,23 @@ class DxaApp:
     # 提醒
     # ------------------------------------------------------------------
     def refresh_reminders(self) -> None:
-        if not self.cfg.get("token"):
-            return
-
-        def worker() -> None:
-            try:
-                rows = self.api.reminders()
-                memos = self.api.memos()
-            except ApiError:
-                return
-            self.post(lambda: self._fill_reminders(rows, memos))
-
-        threading.Thread(target=worker, daemon=True).start()
-
+        from reminder_panel import refresh_reminders
+        return refresh_reminders(self)
     def _fill_reminders(self, rows: list[dict], memos: list[dict]) -> None:
-        for item in self.rem_tree.get_children():
-            self.rem_tree.delete(item)
-        for row in rows:
-            self.rem_tree.insert("", END, iid=row["id"], values=(
-                {"countdown": "倒计时", "reminder": "提醒", "alarm": "闹钟"}.get(row["kind"], "提醒"),
-                row["text"], row["due_at"][:16].replace("T", " "), row["status"]))
-        self.rem_stats.configure(
-            text=f"待触发提醒 {len([r for r in rows if r['status'] == 'pending'])} 条 · "
-                 f"未完成备忘 {len(memos)} 条")
-
+        from reminder_panel import _fill_reminders
+        return _fill_reminders(self, rows, memos)
     def add_reminder(self) -> None:
-        text = self.rem_entry.get().strip()
-        if not text:
-            return
-        try:
-            self.api.create_reminder(text)
-        except ApiError as exc:
-            messagebox.showerror("添加失败", str(exc))
-            return
-        self.rem_entry.delete(0, END)
-        self.refresh_reminders()
-        self._set_status("提醒已创建", "#16a34a")
-
+        from reminder_panel import add_reminder
+        return add_reminder(self)
     def remove_reminder(self) -> None:
-        selection = self.rem_tree.selection()
-        if not selection:
-            return
-        try:
-            self.api.delete_reminder(selection[0])
-        except ApiError as exc:
-            messagebox.showerror("删除失败", str(exc))
-            return
-        self.refresh_reminders()
-
+        from reminder_panel import remove_reminder
+        return remove_reminder(self)
     def _poll_reminders(self) -> None:
-        def worker() -> None:
-            if not self.cfg.get("token"):
-                return
-            try:
-                due = self.api.due_reminders()
-            except ApiError:
-                return
-            for item in due:
-                if item["id"] in self._reminder_seen:
-                    continue
-                self._reminder_seen.add(item["id"])
-                self.post(lambda value=item: self._show_reminder(value))
-
-        if self.cfg.get("token"):
-            threading.Thread(target=worker, daemon=True).start()
-        self.root.after(20_000, self._poll_reminders)
-
+        from reminder_panel import _poll_reminders
+        return _poll_reminders(self)
     def _show_reminder(self, item: dict) -> None:
-        self.refresh_reminders()
-        if winsound is not None:
-            try:
-                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-            except Exception:  # noqa: BLE001
-                pass
-        win = Toplevel(self.root)
-        win.title("DXA 提醒")
-        win.configure(bg=CARD)
-        win.attributes("-topmost", True)
-        win.geometry("360x180")
-        Label(win, text="⏰ 时间到了", bg=CARD, fg=ACCENT,
-              font=("Microsoft YaHei", 12, "bold")).pack(pady=(18, 6))
-        Label(win, text=item.get("text", ""), bg=CARD, fg="#111827",
-              font=("Microsoft YaHei", 11), wraplength=320).pack(pady=6)
-
-        def snooze() -> None:
-            try:
-                self.api.snooze(item["id"], 5)
-            except ApiError:
-                pass
-            self._reminder_seen.discard(item["id"])
-            win.destroy()
-
-        row = Frame(win, bg=CARD)
-        row.pack(pady=10)
-        Button(row, text="知道了", bg=ACCENT, fg="white", relief="flat", cursor="hand2",
-               command=win.destroy).pack(side=LEFT, padx=6, ipadx=8)
-        Button(row, text="5 分钟后提醒", relief="flat", bg="#f3f4f6", cursor="hand2",
-               command=snooze).pack(side=LEFT, padx=6, ipadx=6)
-        if self.cfg.get("tts_enabled", True):
-            self.speak(f"提醒你：{item.get('text', '')}")
-
+        from reminder_panel import _show_reminder
+        return _show_reminder(self, item)
     # ------------------------------------------------------------------
     # 媒体
     # ------------------------------------------------------------------
@@ -1465,6 +1146,10 @@ class DxaApp:
                 chunk = self._capture_chunk(3.0)
                 if not chunk:
                     continue
+                if self.cfg.get("wake_local_gate", True):
+                    # False=本地判定无需上传；None=无本地模型，回退云端检测
+                    if self.wake_gate.detect(chunk) is False:
+                        continue
                 try:
                     result = self.api.wake_check(word, chunk)
                 except ApiError:
