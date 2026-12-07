@@ -105,7 +105,30 @@ def sync_home_assistant(user=Depends(current_user)):
         result = homeassistant.sync_entities()
     except homeassistant.HAError as exc:
         raise HTTPException(400, str(exc)) from exc
+    # 同步后必须把实体分配出去，否则设备管理里看不到（1.6.0 的 ACL 没有分配入口）。
+    result["assigned"] = _grant_ha_devices()
     return result
+
+
+def _grant_ha_devices() -> int:
+    """把当前已同步的 HA 实体分配给现有账号，返回新增的授权条数。"""
+    from ..db import get_conn, now_iso
+
+    items = homeassistant.load_devices()
+    if not items:
+        return 0
+    with get_conn() as conn:
+        users = [row["id"] for row in conn.execute("SELECT id FROM users").fetchall()]
+        granted = 0
+        stamp = now_iso()
+        for user_id in users:
+            for device in items:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO user_device_acl (user_id,device_id,source,created_at) "
+                    "VALUES (?,?,'ha',?)", (user_id, device["id"], stamp)
+                )
+                granted += cur.rowcount
+    return granted
 
 
 @router.get("/settings/ha/entities")

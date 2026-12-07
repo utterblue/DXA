@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -329,6 +330,36 @@ def _seed_device_acl(conn) -> None:
             )
 
 
+def _backfill_ha_device_acl(conn) -> None:
+    """一次性把已同步的 HA 实体补授给现有账号。
+
+    1.6.0 起 HA 实体改为“必须显式分配”，但控制台没有分配入口，升级后会出现
+    “同步实体成功、设备管理里一个 HA 设备都没有”。这里按 1.5.x 的行为补齐，
+    管理员之后仍可通过接口逐个收回；用 app_settings 标记保证只补一次。
+    """
+    marker = conn.execute(
+        "SELECT 1 FROM app_settings WHERE key='__migration_ha_acl'"
+    ).fetchone()
+    if marker:
+        return
+    entities = [row["entity_id"] for row in conn.execute(
+        "SELECT entity_id FROM ha_entities").fetchall()]
+    users = [row["id"] for row in conn.execute("SELECT id FROM users").fetchall()]
+    granted = 0
+    stamp = now_iso()
+    for entity_id in entities:
+        for user_id in users:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO user_device_acl (user_id,device_id,source,created_at) "
+                "VALUES (?,?,'ha',?)", (user_id, "ha:" + entity_id, stamp)
+            )
+            granted += cur.rowcount
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key,payload,updated_at) VALUES (?,?,?)",
+        ("__migration_ha_acl", json.dumps({"granted": granted}), now_iso()),
+    )
+
+
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(SCHEMA)
@@ -336,6 +367,7 @@ def init_db() -> None:
         _backfill_city_codes(conn)
         _backfill_admin_roles(conn)
         _seed_device_acl(conn)
+        _backfill_ha_device_acl(conn)
         # 依赖迁移后列的索引在此创建，避免旧库升级时报错。
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL"

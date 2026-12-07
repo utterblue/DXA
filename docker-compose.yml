@@ -11,7 +11,7 @@
 
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.6.0
+    image: utterblueme/dxa-server:v1.6.1
     container_name: dxa-server
     restart: unless-stopped
 
@@ -36,9 +36,9 @@ services:
       DXA_CREDENTIAL_PREVIOUS_KEYS: ""
 
       # ── 基础配置 ─────────────────────────────────────────────────────────
-      # 必须与 image tag 对应的版本一致。v1.6.0 镜像不接受空值（会启动失败）；
+      # 必须与 image tag 对应的版本一致。v1.6.1 镜像不接受空值（会启动失败）；
       # 后续版本起支持空值回退，届时可改为 "" 或删除本行。
-      DXA_VERSION: "1.6.0"
+      DXA_VERSION: "1.6.1"
       DXA_TOKEN_TTL: "7200"          # 登录令牌有效期（秒）
       DXA_ADMIN_USER: "admin"        # 运维接口管理员账号名（首个注册账号亦可视作管理员）
 

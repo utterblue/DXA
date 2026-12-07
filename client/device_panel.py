@@ -1,6 +1,7 @@
 """从 dxa_client.py 拆出的界面面板逻辑，函数接收 DxaApp 实例作为 app。"""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime
 from tkinter import (
@@ -8,6 +9,7 @@ from tkinter import (
     Scale, StringVar, messagebox, ttk,
 )
 
+import dialogs
 import store
 from api import ApiError
 
@@ -32,7 +34,7 @@ def _build_devices(app) -> None:
            font=("Microsoft YaHei", 9), command=app.open_authorize).pack(side=RIGHT)
     Button(head, text="场景", relief="flat", bg="#f3f4f6", fg="#374151", cursor="hand2",
            font=("Microsoft YaHei", 9),
-           command=lambda: dialogs.open_scenes(self)).pack(side=RIGHT, padx=6)
+           command=lambda: dialogs.open_scenes(app)).pack(side=RIGHT, padx=6)
     Button(head, text="刷新", relief="flat", bg="#f3f4f6", fg="#374151", cursor="hand2",
            font=("Microsoft YaHei", 9), command=app.refresh_devices).pack(side=RIGHT, padx=6)
 
@@ -100,13 +102,31 @@ def refresh_devices(app) -> None:
     def worker() -> None:
         try:
             items = app.api.devices()
-        except ApiError:
-            app.post(app.refresh_device_tree_offline)
+        except ApiError as exc:
+            detail, status = str(exc), exc.status
+            if status == 401:
+                app.post(app._on_auth_expired)
+                return
+
+            def fallback(msg=detail) -> None:
+                app.refresh_device_tree_offline()
+                app._set_status(f"设备同步失败：{msg}", "#d97706")
+
+            app.post(fallback)
+            return
+        except Exception as exc:  # noqa: BLE001
+            detail = f"{type(exc).__name__}: {exc}"
+
+            def fallback_unexpected(msg=detail) -> None:
+                app.refresh_device_tree_offline()
+                app._set_status(f"设备同步失败：{msg}", "#dc2626")
+
+            app.post(fallback_unexpected)
             return
         store.cache_devices(app.cfg, items)
         store.save_config(app.cfg)
         app.local_devices = {d["id"]: d for d in items}
-        app.post(lambda: app._fill_device_tree(items))
+        app.post(lambda data=items: app._fill_device_tree(data))
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -209,9 +229,10 @@ def set_brightness(app, value) -> None:
     if not app._selected_device:
         return
     target = int(float(value))
-    if getattr(self, "_bright_job", None):
+    job = getattr(app, "_bright_job", None)
+    if job:
         try:
-            app.root.after_cancel(app._bright_job)
+            app.root.after_cancel(job)
         except Exception:  # noqa: BLE001
             pass
     app._bright_job = app.root.after(
@@ -261,7 +282,15 @@ def _send_control(app, device_id: str, action: str, value=None) -> None:
             app.api.control(device_id, action, value)
             app.api.report(device_id, action, "success", "客户端局域网执行")
         except ApiError as exc:
-            app.post(lambda: messagebox.showerror("控制失败", str(exc)))
+            detail, status = str(exc), exc.status
+            if status == 401:
+                app.post(app._on_auth_expired)
+                return
+            app.post(lambda msg=detail: messagebox.showerror("控制失败", msg))
+            return
+        except Exception as exc:  # noqa: BLE001
+            detail = f"{type(exc).__name__}: {exc}"
+            app.post(lambda msg=detail: messagebox.showerror("控制失败", msg))
             return
         app.post(app.refresh_devices)
         app.post(lambda: app._set_status("设备已响应", "#16a34a"))
