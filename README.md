@@ -115,7 +115,7 @@ Web 控制台（浏览器打开 `http://<服务器IP>:8000/`，飞牛等 NAS 部
 ```yaml
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.6.0
+    image: utterblueme/dxa-server:latest
     container_name: dxa-server
     restart: unless-stopped
 
