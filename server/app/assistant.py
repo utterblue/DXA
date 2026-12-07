@@ -22,21 +22,21 @@ DEVICE_HINTS = ("它", "这个", "那个", "再", "继续", "刚才", "调高", 
                 "调到", "调成", "设为", "设置", "温度", "亮度", "音量", "打开", "关闭")
 
 
-def _last_device_from_history(history: list[dict]) -> Optional[str]:
+def _last_device_from_history(history: list[dict], user_id: str = "") -> Optional[str]:
     for item in reversed(history or []):
         if item.get("role") != "user":
             continue
-        parsed = devices.parse_device_command(str(item.get("content", "")))
+        parsed = devices.parse_device_command(str(item.get("content", "")), user_id)
         if parsed:
             return parsed["device_id"]
     return None
 
 
-def _contextual_text(text: str, history: list[dict]) -> str:
+def _contextual_text(text: str, history: list[dict], user_id: str = "") -> str:
     """简单指代消解：把“它/再调高一点”补全为上一轮的设备指令。"""
     if not history or not any(word in text for word in DEVICE_HINTS):
         return text
-    device_id = _last_device_from_history(history)
+    device_id = _last_device_from_history(history, user_id)
     if not device_id:
         return text
     name = (devices.find_device(device_id) or {}).get("name", "")
@@ -179,11 +179,11 @@ def answer(user: dict, text: str, history: list[dict] | None = None) -> dict:
     memo: Optional[dict] = None
 
     if intent == "time":
-        data = services.get_time(city)
+        data = services.get_time(city, city_code)
         answer_text = f"{data['date']} {data['time']}，{data['weekday']}。"
         result = data
     elif intent == "calendar":
-        data = services.get_calendar(city)
+        data = services.get_calendar(city, city_code)
         answer_text = f"今天是{data['date']}，{data['weekday']}"
         if data["holiday"]:
             answer_text += f"，是{data['holiday']}"
@@ -262,7 +262,7 @@ def answer(user: dict, text: str, history: list[dict] | None = None) -> dict:
              if d.get("name") and d["name"] in text
              and (d.get("authorized", True) or d.get("source") == "ha")),
             None,
-        ) or devices._match_device(text)
+        ) or devices._match_device(text, user["id"])
         if device_id:
             item = next((d for d in all_devices if d["id"] == device_id), {})
             state = item.get("state", {})
@@ -273,8 +273,8 @@ def answer(user: dict, text: str, history: list[dict] | None = None) -> dict:
             answer_text = "；".join(parts) + "。" if parts else "当前还没有接入任何设备。"
             result = {"devices": len(all_devices)}
     elif intent == "device":
-        resolved = _contextual_text(text, history)
-        parsed = devices.parse_device_command(resolved)
+        resolved = _contextual_text(text, history, user["id"])
+        parsed = devices.parse_device_command(resolved, user["id"])
         if not parsed:
             answer_text = "我没有听清要控制哪个设备，可以说“打开客厅主灯”或“空调调到 26 度”。"
         else:
@@ -294,7 +294,7 @@ def answer(user: dict, text: str, history: list[dict] | None = None) -> dict:
             answer_text = f"已取消 {deleted} 个待触发的提醒。" if deleted else "当前没有待触发的提醒。"
             result = {"deleted": deleted}
         else:
-            due = services.parse_due_time(text, city)
+            due = services.parse_due_time(text, city, city_code)
             if not due:
                 answer_text = "请告诉我提醒时间，例如“10 分钟后提醒我喝水”或“设置明天 7 点半闹钟”。"
                 result = {"parsed": False}
@@ -365,10 +365,38 @@ def answer(user: dict, text: str, history: list[dict] | None = None) -> dict:
     }
 
 
+def _normalize_skill_text(text: str) -> str:
+    return re.sub(r"[\s，。！？、,.!?;；:：\"'“”‘’]+", "", (text or "").strip()).lower()
+
+
 def match_custom_skill(user_id: str, text: str) -> Optional[str]:
+    """规范化 + 关键词/模糊命中；只在高度相似时命中，避免误伤内置意图。
+
+    优先级：自定义技能 > 内置意图（由 routers/assistant.py 保证）。
+    """
+    import difflib
+
+    query = _normalize_skill_text(text)
+    if len(query) < 2:
+        return None
     with get_conn() as conn:
-        row = conn.execute(
-            "SELECT answer FROM custom_skills WHERE user_id=? AND enabled=1 AND question=? "
-            "ORDER BY created_at DESC LIMIT 1", (user_id, text.strip()),
-        ).fetchone()
-    return row["answer"] if row else None
+        rows = conn.execute(
+            "SELECT question,answer FROM custom_skills WHERE user_id=? AND enabled=1 "
+            "ORDER BY created_at DESC", (user_id,),
+        ).fetchall()
+    best: tuple[float, str] = (0.0, "")
+    for row in rows:
+        question = _normalize_skill_text(row["question"])
+        if not question:
+            continue
+        if query == question:
+            return row["answer"]
+        # 关键词完全包含（至少 4 字）才算命中，短问题只走高相似度。
+        contained = (len(question) >= 4 and question in query) or \
+                    (len(query) >= 4 and query in question)
+        ratio = difflib.SequenceMatcher(None, query, question).ratio()
+        score = 1.0 if contained else ratio
+        if score > best[0]:
+            best = (score, row["answer"])
+    threshold = 0.86 if len(query) >= 4 else 0.95
+    return best[1] if best[0] >= threshold else None

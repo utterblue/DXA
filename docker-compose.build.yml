@@ -7,5 +7,6 @@
 services:
   dxa-server:
     build:
-      context: ./server
+      context: .
+      dockerfile: server/Dockerfile
     image: dxa-server:local

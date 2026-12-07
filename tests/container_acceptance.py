@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
-EXPECT_VERSION = os.getenv("DXA_EXPECT_VERSION", "1.5.1")
+EXPECT_VERSION = os.getenv("DXA_EXPECT_VERSION", "1.6.0")
 RESULTS: list[tuple[str, bool, object]] = []
 
 
@@ -99,7 +99,7 @@ def main() -> int:
                          {"phone": "13800138000", "code": sms.get("dev_code")})
         check("短信登录（开发模式）", status == 200, status)
     else:
-        # 1.5.1 起开发模式默认关闭：未接网关时应拒绝而不是把验证码返回给调用方
+        # 1.6.0 起开发模式默认关闭：未接网关时应拒绝而不是把验证码返回给调用方
         check("短信开发模式默认关闭", status == 503, status)
         check("验证码不外泄", "dev_code" not in (sms or {}), list((sms or {}).keys()))
 

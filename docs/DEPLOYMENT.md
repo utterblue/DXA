@@ -1,4 +1,4 @@
-# DXA 部署与运行指南（v1.5.1）
+# DXA 部署与运行指南（v1.6.0）
 
 ## 1. 服务端
 
@@ -9,7 +9,7 @@ cd DXA
 # docker-compose.yml 已内联全部参数，不需要 .env；DXA_SECRET_KEY 可留空，首次启动自动生成
 docker compose up -d
 curl http://127.0.0.1:8000/healthz
-# {"status":"ok","service":"dxa-server","version":"1.5.1","uptime_seconds":3}
+# {"status":"ok","service":"dxa-server","version":"1.6.0","uptime_seconds":3}
 ```
 
 数据卷 `dxa-data` 持久化 `/app/data`（SQLite 数据库与 TTS/ASR 缓存）。
@@ -28,12 +28,12 @@ docker run -d --name dxa-server -p 8000:8000 \
   -e DXA_TOKEN_TTL=7200 \
   -v dxa-data:/app/data \
   --restart unless-stopped \
-  utterblueme/dxa-server:v1.5.1
+  utterblueme/dxa-server:v1.6.0
 ```
 
 镜像标签：
 
-- `utterblueme/dxa-server:v1.5.1`（固定版本，推荐生产使用）
+- `utterblueme/dxa-server:v1.6.0`（固定版本，推荐生产使用）
 - `utterblueme/dxa-server:latest`
 
 镜像体积约 180MB：v1.4.0 移除了 faster-whisper 与本地模型（此前约 600MB），
@@ -86,7 +86,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 | `DXA_TOKEN_TTL` | 7200 | 访问令牌有效期（秒） |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，生产建议改成具体域名 |
 | `DXA_DATA_DIR` | `/app/data` | 数据目录（SQLite、缓存） |
-| `DXA_VERSION` | 1.5.1 | 健康检查与能力接口返回的版本号 |
+| `DXA_VERSION` | 1.6.0 | 健康检查与能力接口返回的版本号 |
 | `DXA_ADMIN_USER` | admin | 运维接口管理员账号名（首个注册账号也视为管理员） |
 | `DXA_LLM_API_BASE/KEY/MODEL` | 空 / gpt-4o-mini | OpenAI 兼容大模型 |
 | `DXA_LLM_TIMEOUT/RETRIES` | 20 / 2 | 大模型超时与重试次数 |
@@ -104,7 +104,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 ### 3.1 安装包
 
-从 [GitHub Releases](https://github.com/utterblue/DXA/releases) 下载最新 `DXA-Windows-Client-v1.5.1.zip`，内含：
+从 [GitHub Releases](https://github.com/utterblue/DXA/releases) 下载最新 `DXA-Windows-Client-v1.6.0.zip`，内含：
 
 - `DXA-Client.exe`：内置 Python 运行时、Tkinter、sounddevice、keyboard、pystray/Pillow
 - `使用说明.txt`
@@ -167,7 +167,7 @@ SQLite 表结构变更通过 `db.py` 中的幂等迁移自动补齐列，不会�
 |------|------|
 | 浏览器打不开主页 | 确认端口映射：`docker ps` 看 `0.0.0.0:18000->8000/tcp` |
 | 客户端 `WinError 10061` | 服务端地址端口与映射不一致，或服务端未启动 |
-| 客户端 `No module named 'tkinter'` | 使用了旧 exe，改用 v1.5.1 发布包内 exe |
+| 客户端 `No module named 'tkinter'` | 使用了旧 exe，改用 v1.6.0 发布包内 exe |
 | 语音识别 503 | 服务端未配置 ASR；可先用文字输入 |
 | 没有声音播报 | 未配置 TTS（客户端会提示仅显示文字），或处于免打扰时段 |
 | 设备控制 403 | 未完成设备授权，去“设备授权”绑定 |

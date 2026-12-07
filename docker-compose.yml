@@ -11,7 +11,7 @@
 
 services:
   dxa-server:
-    image: utterblueme/dxa-server:v1.5.1
+    image: utterblueme/dxa-server:v1.6.0
     container_name: dxa-server
     restart: unless-stopped
 
@@ -20,15 +20,23 @@ services:
     ports:
       - "8000:8000"
 
+    # 最小权限：不获取新特权，丢弃除基础能力外的所有 Linux capability。
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
     environment:
       # ── 令牌签名与凭证加密密钥 ────────────────────────────────────────────
       # 留空 = 首次启动自动生成随机密钥并保存到 data/secret.key（推荐）。
       # 也可显式填入：openssl rand -hex 32；多副本部署必须显式指定同一个值。
       # 部署后不要再改，否则所有已登录账号的令牌会立即失效（需重新登录）。
       DXA_SECRET_KEY: ""
+      # 密钥轮换时填旧主密钥（逗号分隔）；新凭证始终用上面的主密钥加密
+      DXA_CREDENTIAL_PREVIOUS_KEYS: ""
 
       # ── 基础配置 ─────────────────────────────────────────────────────────
-      DXA_VERSION: "1.5.1"
+      DXA_VERSION: "1.6.0"
       DXA_TOKEN_TTL: "7200"          # 登录令牌有效期（秒）
       DXA_ADMIN_USER: "admin"        # 运维接口管理员账号名（首个注册账号亦可视作管理员）
 
@@ -62,11 +70,15 @@ services:
       DXA_SMS_PROVIDER: ""
       DXA_SMS_API_KEY: ""
       DXA_SMS_DEV_MODE: "0"
+      DXA_SMS_ALLOW_UNKNOWN: "0"       # 禁止未知手机号自动注册；先用账号密码注册并绑定
       DXA_TRAFFIC_API: ""
       DXA_TRAFFIC_API_KEY: ""
 
-      # ── 跨域（一般不用改）────────────────────────────────────────────────
-      DXA_CORS_ORIGINS: "*"
+      # ── 跨域：默认只放行本机；公网部署改成实际域名，不要用 "*" ──────────
+      DXA_CORS_ORIGINS: "http://127.0.0.1:8000,http://localhost:8000"
+
+      # ── 唤醒词门控 ───────────────────────────────────────────────────────
+      DXA_WAKE_WORD_LOCAL: "1"
 
     volumes:
       # SQLite 数据库、TTS/ASR 缓存都在这里，重建容器不会丢数据。

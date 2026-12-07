@@ -1,4 +1,4 @@
-# DXA 服务端接口说明（v1.5.1）
+# DXA 服务端接口说明（v1.6.0）
 
 - 基地址：`http://<host>:<port>`
 - 认证：除 `auth/*`、`/healthz` 外均需请求头 `Authorization: Bearer <access_token>`
@@ -15,7 +15,7 @@
 | POST | `/api/v1/auth/sms/send` | `{phone, purpose}` | 发送验证码；仅 `DXA_SMS_DEV_MODE=1` 时返回 `dev_code`，否则未配网关返回 503 |
 | POST | `/api/v1/auth/sms/login` | `{phone, code}` | 验证码登录，手机号不存在时自动建号 |
 | POST | `/api/v1/auth/refresh` | `{refresh_token}` | 刷新访问令牌（旧刷新令牌立即失效） |
-| POST | `/api/v1/auth/logout` | `{refresh_token}` | 注销刷新令牌 |
+| POST | `/api/v1/auth/logout` | `{refresh_token}` | 注销刷新令牌并提升令牌版本，旧 access token 立即失效 |
 | PUT | `/api/v1/auth/password` | `{old_password, new_password, confirm_password?}` | 修改密码并吊销全部刷新令牌 |
 | GET | `/api/v1/auth/whoami` | - | 当前账号资料 |
 
@@ -190,6 +190,11 @@
 | POST | `/api/v1/admin/alerts?level=&message=` | 手工告警（管理员） |
 | POST | `/api/v1/admin/alerts/{id}/resolve` | 标记已处理 |
 | GET | `/api/v1/admin/metrics` | Prometheus 文本指标（管理员） |
+| GET | `/api/v1/admin/users` | 用户列表与显式管理员角色（管理员） |
+| PUT | `/api/v1/admin/users/{id}/role?is_admin=` | 授予/收回管理员角色，写审计日志 |
+| GET | `/api/v1/admin/audit?limit=` | 权限与设备分配审计日志 |
+| PUT | `/api/v1/admin/users/{uid}/devices/{device_id}` | 把设备（含 HA 实体）显式分配给用户 |
+| DELETE | `/api/v1/admin/users/{uid}/devices/{device_id}` | 收回用户设备归属 |
 
 ## 13. 系统配置（管理员）
 

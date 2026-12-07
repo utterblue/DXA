@@ -3,11 +3,12 @@
 
 a = Analysis(
     ['client/dxa_client.py'],
-    pathex=['client'],
+    pathex=['client', '.'],
     binaries=[],
     datas=[],
     hiddenimports=[
-        'api', 'store', 'audio', 'media', 'dialogs', 'hotkeys',
+        'version', 'api', 'store', 'audio', 'media', 'dialogs', 'hotkeys',
+        'wake', 'device_panel', 'reminder_panel',
         'sounddevice', 'keyboard', 'pystray', 'pystray._win32',
         'PIL', 'PIL.ImageDraw', 'PIL.Image',
     ],

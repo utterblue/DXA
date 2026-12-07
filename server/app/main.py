@@ -36,6 +36,13 @@ START_TIME = time.time()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    from . import settings
+    if settings.get("sms").get("dev_mode") or config.SMS_DEV_MODE:
+        print(
+            "[dxa][安全警告] 短信开发模式已开启：验证码会随接口返回，"
+            "任何人都可冒用手机号登录。仅限本机联调，公网部署请立即关闭并接入真实短信网关。",
+            flush=True,
+        )
     yield
 
 
@@ -49,9 +56,9 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=config.CORS_ALLOW_CREDENTIALS,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 for router in (

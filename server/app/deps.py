@@ -8,7 +8,7 @@ from typing import Any, Optional
 from fastapi import Header, HTTPException
 
 from .db import get_conn, now_iso
-from .security import decode_access_token
+from .security import token_claims
 
 
 def public_user(row) -> dict:
@@ -42,12 +42,14 @@ def user_by_id(user_id: str):
 def current_user(authorization: Optional[str] = Header(default=None)) -> dict:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "缺少访问令牌")
-    user_id = decode_access_token(authorization.split(" ", 1)[1].strip())
-    if not user_id:
+    claims = token_claims(authorization.split(" ", 1)[1].strip())
+    if not claims:
         raise HTTPException(401, "访问令牌无效或已过期")
-    row = user_by_id(user_id)
+    row = user_by_id(str(claims.get("sub", "")))
     if not row:
         raise HTTPException(401, "用户不存在")
+    if int(claims.get("ver", 0)) != int(row["token_version"] or 0):
+        raise HTTPException(401, "访问令牌已被吊销，请重新登录")
     return dict(row)
 
 

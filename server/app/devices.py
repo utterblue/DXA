@@ -102,18 +102,77 @@ ACTION_SET = {"set", "调", "调到", "调成", "调高", "调低", "设为", "�
 
 
 def ensure_user_devices(user_id: str) -> None:
-    """新用户首次访问时写入默认设备状态。"""
+    """新用户首次访问时写入默认设备状态，并把演示设备显式分配给他。"""
     with get_conn() as conn:
         existing = conn.execute(
             "SELECT COUNT(*) FROM device_states WHERE user_id=?", (user_id,)
         ).fetchone()[0]
-        if existing:
-            return
-        for device in DEVICE_CATALOG.values():
-            conn.execute(
-                "INSERT OR REPLACE INTO device_states (user_id,device_id,payload,updated_at) VALUES (?,?,?,?)",
-                (user_id, device["id"], json.dumps(device["state"], ensure_ascii=False), now_iso()),
-            )
+        if not existing:
+            for device in DEVICE_CATALOG.values():
+                conn.execute(
+                    "INSERT OR REPLACE INTO device_states (user_id,device_id,payload,updated_at) VALUES (?,?,?,?)",
+                    (user_id, device["id"], json.dumps(device["state"], ensure_ascii=False), now_iso()),
+                )
+                # 只在首次初始化时分配；管理员随后收回的授权不会被重复写回。
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_device_acl (user_id,device_id,source,created_at) "
+                    "VALUES (?,?,'demo',?)", (user_id, device["id"], now_iso())
+                )
+
+
+def is_device_allowed(user_id: str, device_id: str) -> bool:
+    """控制/查询设备的统一授权检查；HA 设备必须显式分配。"""
+    if not user_id or not device_id:
+        return False
+    ensure_user_devices(user_id)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM user_device_acl WHERE user_id=? AND device_id=?",
+            (user_id, device_id),
+        ).fetchone()
+        if row:
+            return True
+        # 兼容历史库：已扫码授权的演示设备仍然可用
+        legacy = conn.execute(
+            "SELECT 1 FROM device_auth WHERE user_id=? AND device_id=?",
+            (user_id, device_id),
+        ).fetchone()
+    return bool(legacy)
+
+
+def assign_device(user_id: str, device_id: str, source: str = "demo") -> bool:
+    """由管理员或授权流程显式分配设备给某用户。"""
+    if not find_device(device_id):
+        return False
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO user_device_acl (user_id,device_id,source,created_at) "
+            "VALUES (?,?,?,?)", (user_id, device_id, source, now_iso())
+        )
+    return True
+
+
+def unassign_device(user_id: str, device_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM user_device_acl WHERE user_id=? AND device_id=?", (user_id, device_id)
+        )
+        conn.execute("DELETE FROM device_auth WHERE user_id=? AND device_id=?", (user_id, device_id))
+        return cur.rowcount > 0
+
+
+def allowed_device_ids(user_id: str) -> set[str]:
+    if not user_id:
+        return set()
+    ensure_user_devices(user_id)
+    with get_conn() as conn:
+        acl = {r["device_id"] for r in conn.execute(
+            "SELECT device_id FROM user_device_acl WHERE user_id=?", (user_id,)
+        ).fetchall()}
+        legacy = {r["device_id"] for r in conn.execute(
+            "SELECT device_id FROM device_auth WHERE user_id=?", (user_id,)
+        ).fetchall()}
+    return acl | legacy
 
 
 def demo_enabled() -> bool:
@@ -144,9 +203,12 @@ def get_devices(user_id: str) -> list[dict]:
                 "SELECT device_id FROM device_auth WHERE user_id=?", (user_id,)
             ).fetchall()
         }
+    allowed = allowed_device_ids(user_id)
     result = []
     if demo_enabled():
         for device in DEVICE_CATALOG.values():
+            if device["id"] not in allowed:
+                continue
             merged = dict(device)
             state = dict(device["state"])
             state.update(states.get(device["id"], {}))
@@ -160,6 +222,9 @@ def get_devices(user_id: str) -> list[dict]:
             result.append(merged)
     if homeassistant.is_enabled():
         for device in homeassistant.load_devices():
+            # HA 实体是全局同步的，只有被显式分配给该用户的实体才可见。
+            if device["id"] not in allowed:
+                continue
             merged = dict(device)
             merged["state"] = dict(device.get("state") or {})
             merged.update({k: v for k, v in merged["state"].items() if k != "state"})
@@ -189,10 +254,15 @@ def find_device(device_id: str) -> Optional[dict]:
     return None
 
 
-def _match_device(text: str) -> Optional[str]:
+def _match_device(text: str, user_id: Optional[str] = None) -> Optional[str]:
+    allowed = allowed_device_ids(user_id) if user_id else None
+
+    def permitted(device_id: str) -> bool:
+        return allowed is None or device_id in allowed
+
     # 真实设备优先：HA 里已接入同类型设备时，语音指令先落到真实设备
     ha_id = homeassistant.match_device(text)
-    if ha_id:
+    if ha_id and permitted(ha_id):
         return ha_id
     mapping = [
         ("主灯", "light-living"), ("客厅灯", "light-living"), ("灯", "light-living"),
@@ -204,13 +274,13 @@ def _match_device(text: str) -> Optional[str]:
     if not demo_enabled():
         return None
     for keyword, device_id in mapping:
-        if keyword in text:
+        if keyword in text and permitted(device_id):
             return device_id
     return None
 
 
-def parse_device_command(text: str) -> Optional[dict]:
-    device_id = _match_device(text)
+def parse_device_command(text: str, user_id: Optional[str] = None) -> Optional[dict]:
+    device_id = _match_device(text, user_id)
     if not device_id:
         return None
     action = "on"
@@ -235,6 +305,9 @@ def parse_device_command(text: str) -> Optional[dict]:
 
 
 def control_device(user_id: str, device_id: str, action: str, value: Any = None) -> dict:
+    # 授权检查放在核心层，接口、场景与语音三条入口都不能绕过。
+    if not is_device_allowed(user_id, device_id):
+        return {"ok": False, "message": "设备未授权给当前账号"}
     if str(device_id).startswith("ha:"):
         return homeassistant.control(device_id, action, value)
     device = DEVICE_CATALOG.get(device_id)

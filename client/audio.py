@@ -315,6 +315,13 @@ class AudioPlayer:
                 with os.fdopen(handle, "wb") as file:
                     file.write(data)
                 self._temp_files.append(path)
+                # 播放结束即回收；MCI 仍占用当前文件，超出上限的旧文件可直接删除。
+                while len(self._temp_files) > 3:
+                    old = self._temp_files.pop(0)
+                    try:
+                        os.remove(old)
+                    except OSError:  # noqa: BLE001
+                        pass
                 with self._lock:
                     self.stop()
                     kind = "waveaudio" if suffix == ".wav" else "mpegvideo"

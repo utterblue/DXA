@@ -26,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "wake_word": "小爱同学",
     "hotkey": "Alt+V",
     "wake_enabled": False,
+    "wake_local_gate": True,
     "tts_enabled": True,
     "dnd_start": "",
     "dnd_end": "",

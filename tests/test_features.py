@@ -51,7 +51,9 @@ def test_sms_login_flow() -> None:
     from server.app import settings
 
     phone = "13900001111"
-    # 1.5.1 起开发模式默认关闭，这里显式开启以便验证验证码流程
+    # 1.6.0 起禁止未知手机号自动注册，先注册并绑定该手机号
+    make_user("smsuser", phone)
+    # 开发模式默认关闭，这里显式开启以便验证验证码流程
     settings.save("sms", {"dev_mode": True})
     settings.reset_cache()
     try:
@@ -115,7 +117,9 @@ def test_assistant_intents() -> None:
 
 def test_device_control_and_status() -> None:
     headers = make_user("deviceuser")["headers"]
-    resp = client.post("/api/v1/device/auth", headers=headers, json={"code": "DEMO-QR-2026"})
+    qr = client.get("/api/v1/device/qr", headers=headers)
+    assert qr.status_code == 200
+    resp = client.post("/api/v1/device/auth", headers=headers, json={"code": qr.json()["code"]})
     assert resp.status_code == 200
     assert len(resp.json()["devices"]) >= 5
 
@@ -246,7 +250,8 @@ def test_skills_crud_and_priority() -> None:
 
 def test_multi_turn_context() -> None:
     headers = make_user("contextuser")["headers"]
-    client.post("/api/v1/device/auth", headers=headers, json={"code": "DEMO"})
+    qr = client.get("/api/v1/device/qr", headers=headers).json()["code"]
+    client.post("/api/v1/device/auth", headers=headers, json={"code": qr})
     first = client.post("/api/v1/assistant/query", headers=headers,
                         json={"text": "打开客厅空调"}).json()
     conv = first["conversation_id"]

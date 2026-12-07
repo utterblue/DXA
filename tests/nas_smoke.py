@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 
 BASE = sys.argv[1].rstrip("/")
-EXPECT_VERSION = os.getenv("DXA_EXPECT_VERSION", "1.5.1")
+EXPECT_VERSION = os.getenv("DXA_EXPECT_VERSION", "1.6.0")
 RESULTS: list[tuple[str, bool, object]] = []
 
 
