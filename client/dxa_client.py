@@ -635,7 +635,7 @@ class DxaApp:
         started = self.recorder.start(self._on_record_done, max_seconds=15,
                                       silence_ms=800, auto_stop=True,
                                       device=self.cfg.get("input_device"),
-                                      open_timeout=1.5)
+                                      open_timeout=6.0)
         if not started:
             self.listening = False
             self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
@@ -660,6 +660,9 @@ class DxaApp:
             self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
             if not wav:
                 self._set_status(error or "没有录到声音", "#d97706")
+                detail = getattr(self.recorder, "last_diagnostic", "")
+                if detail:
+                    self.append("meta", detail + "\n")
                 self._resume_wake()
                 return
             self._wake_paused = True
@@ -1246,7 +1249,7 @@ class DxaApp:
         started = self.wake_recorder.start(callback, max_seconds=seconds, silence_ms=10_000,
                                            min_seconds=0.1, auto_stop=False,
                                            device=self.cfg.get("input_device"),
-                                           open_timeout=1.0)
+                                           open_timeout=4.0)
         if not started:
             return None
         done.wait(seconds + 2)
