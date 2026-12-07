@@ -11,6 +11,7 @@ from __future__ import annotations
 import queue
 import random
 import sys
+import traceback
 import webbrowser
 import threading
 import time
@@ -109,6 +110,7 @@ class DxaApp:
         self._speak_done = threading.Event()
         self._speak_done.set()
         self._profile_synced_at = 0.0
+        self._auth_prompt_at = 0.0
         self._reminder_seen: set[str] = set()
         self._selected_device: str = ""
         self._ui_queue: "queue.Queue" = queue.Queue()
@@ -170,7 +172,13 @@ class DxaApp:
             try:
                 callback()
             except Exception:  # noqa: BLE001
-                pass
+                # 以前这里静默 pass，任何 UI 回调异常都会让界面停在旧状态且无提示，
+                # 排查时完全看不到线索。保留界面存活，同时把堆栈打到控制台/日志。
+                traceback.print_exc()
+                try:
+                    self._set_status("界面更新异常，请查看日志", "#dc2626")
+                except Exception:  # noqa: BLE001
+                    pass
         self.root.after(40, self._drain_ui_queue)
 
     # ------------------------------------------------------------------
@@ -322,7 +330,6 @@ class DxaApp:
         self.menu.add_command(label="设备授权", command=self.open_authorize)
         self.menu.add_command(label="打开 Web 控制台", command=self.open_web_console)
         self.menu.add_separator()
-        self.menu.add_command(label="登录与账号", command=lambda: dialogs.open_login(self))
         self.menu.add_command(label="设置", command=lambda: dialogs.open_settings(self))
         self.menu.add_command(label="清空当前对话", command=self.clear_chat)
         self.menu.add_separator()
@@ -330,6 +337,7 @@ class DxaApp:
         self.menu.add_command(label="上一回答：没帮助", command=lambda: self.feedback(False))
         self.menu.add_separator()
         self.menu.add_command(label="退出登录 / 切换账号", command=self.logout)
+        self._menu_account_index = self.menu.index("end")
         self.menu.add_command(label="隐藏到系统托盘", command=self.hide_to_tray)
         self.menu.add_command(label="退出 DXA", command=self.quit_app)
 
@@ -353,6 +361,14 @@ class DxaApp:
             self.refresh_reminders()
 
     def show_more(self) -> None:
+        # 未登录时同一入口改为“登录 / 注册”，避免菜单里出现两个账号入口。
+        logged_in = bool(self.cfg.get("token"))
+        try:
+            self.menu.entryconfigure(
+                getattr(self, "_menu_account_index", 0),
+                label="退出登录 / 切换账号" if logged_in else "登录 / 注册")
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
         finally:
@@ -658,12 +674,14 @@ class DxaApp:
             result = self.api.recognize(wav)
             text = (result.get("text") or "").strip()
         except ApiError as exc:
+            detail, status = str(exc), exc.status
             self.post(self._resume_wake)
-            self.post(lambda: self._set_status(f"识别失败：{exc}", "#d97706"))
-            self.post(lambda: messagebox.showwarning(
-                "语音识别不可用",
-                f"{exc}\n\n服务端配置 DXA_ASR_API_BASE / DXA_ASR_API_KEY 后即可使用语音输入；"
-                "当前可直接输入文字。"))
+            self.post(lambda msg=detail: self._on_voice_error(msg, status))
+            return
+        except Exception as exc:  # noqa: BLE001
+            detail = f"{type(exc).__name__}: {exc}"
+            self.post(self._resume_wake)
+            self.post(lambda msg=detail: self._on_voice_error(msg, 0))
             return
         if not text:
             self.post(self._resume_wake)
@@ -708,7 +726,14 @@ class DxaApp:
             result = self.api.ask(text, conversation_id=self.conversation_id,
                                   history=self.history[-6:], speaker=speaker)
         except ApiError as exc:
-            self.post(lambda: self._on_ask_error(text, exc))
+            # 注意：except ... as exc 在代码块结束时会删掉 exc，延迟回调里再引用会
+            # 抛 NameError 并被 UI 队列吞掉，界面就永远停在“正在思考…”。
+            error = ApiError(str(exc), exc.status)
+            self.post(lambda err=error: self._on_ask_error(text, err))
+            return
+        except Exception as exc:  # noqa: BLE001 - 任何异常都要让用户看到
+            message = f"{type(exc).__name__}: {exc}"
+            self.post(lambda msg=message: self._on_ask_error(text, ApiError(msg)))
             return
         self.post(lambda: self._on_answer(result, text))
 
@@ -758,6 +783,9 @@ class DxaApp:
         self._resume_wake()
 
     def _on_ask_error(self, text: str, exc: ApiError) -> None:
+        if exc.status == 401:
+            self._on_auth_expired()
+            return
         answer = self._offline_answer(text, exc)
         self.append("ai", f"DXA（离线降级）：{answer}\n")
         self._resume_wake()
@@ -767,6 +795,42 @@ class DxaApp:
             f"{exc}\n\n是否打开设置修改服务端地址？（离线期间仍支持时间查询与缓存设备控制）")
         if settings:
             dialogs.open_settings(self)
+
+    def _on_voice_error(self, message: str, status: int) -> None:
+        if status == 401:
+            self._resume_wake()
+            self._on_auth_expired()
+            return
+        self._set_status(f"识别失败：{message}", "#d97706")
+        messagebox.showwarning(
+            "语音识别不可用",
+            f"{message}\n\n服务端配置好语音识别接口后即可使用语音输入；"
+            "当前可直接输入文字。")
+
+    def _on_auth_expired(self) -> None:
+        """登录态失效（401）：清掉本地会话并引导重新登录，而不是伪装成离线。
+
+        只在 10 秒内提示一次，避免多个并发请求同时 401 时弹出一堆对话框。
+        """
+        now = time.time()
+        if now - getattr(self, "_auth_prompt_at", 0.0) < 10:
+            return
+        self._auth_prompt_at = now
+        self.cfg["token"] = ""
+        self.cfg["refresh_token"] = ""
+        self.cfg["user"] = None
+        self.rebuild_api()
+        self.save()
+        self.account_label.configure(text=self._account_text())
+        self.status_online.configure(text="● 未登录 · 登录已过期", fg="#dc2626")
+        self._set_status("登录已过期，请重新登录", "#dc2626")
+        self.append("meta", "登录状态已过期（或在别处退出了登录），请重新登录后再试。\n")
+        self._resume_wake()
+        messagebox.showinfo(
+            "需要重新登录",
+            "登录状态已失效，请重新登录。\n\n"
+            "若密码输错或账号被退出，同样会看到这条提示。")
+        dialogs.open_login(self)
 
     def _offline_answer(self, text: str, exc: ApiError) -> str:
         if any(key in text for key in ("时间", "几点", "日期", "星期")):
@@ -1070,7 +1134,11 @@ class DxaApp:
                 caps = self.api.capabilities()
                 self.caps = caps
                 self.tts_ready = bool(caps.get("tts"))
-            except ApiError:
+            except ApiError as exc:
+                if exc.status == 401:
+                    # 开着的令牌已失效：立刻引导重新登录，别让用户以为服务端挂了
+                    self.post(self._on_auth_expired)
+            except Exception:  # noqa: BLE001
                 pass
 
         threading.Thread(target=worker, daemon=True).start()

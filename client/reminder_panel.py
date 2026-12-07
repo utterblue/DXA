@@ -9,6 +9,7 @@ from tkinter import (
     Scale, StringVar, Toplevel, messagebox, ttk,
 )
 
+import dialogs
 import store
 from api import ApiError
 
@@ -34,7 +35,7 @@ def _build_reminders(app) -> None:
           font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
     Button(head, text="管理", relief="flat", bg="#eef2ff", fg=ACCENT, cursor="hand2",
            font=("Microsoft YaHei", 9),
-           command=lambda: dialogs.open_reminders(self)).pack(side=RIGHT)
+           command=lambda: dialogs.open_reminders(app)).pack(side=RIGHT)
     Button(head, text="刷新", relief="flat", bg="#f3f4f6", fg="#374151", cursor="hand2",
            font=("Microsoft YaHei", 9), command=app.refresh_reminders).pack(side=RIGHT, padx=6)
 

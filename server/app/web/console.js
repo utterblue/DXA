@@ -1241,7 +1241,9 @@
             return (TYPE_LABELS[key] || key) + ' ' + result.domains[key];
           });
           groupMsg('ha', '已同步 ' + result.count + ' 个可控设备 / 共 ' + result.total_entities +
-            ' 个实体' + (parts.length ? '（' + parts.join('，') + '）' : ''));
+            ' 个实体' + (parts.length ? '（' + parts.join('，') + '）' : '') +
+            '，已加入「设备管理」');
+          await loadDevices();
           toast('HA 设备已同步');
         } catch (err) {
           groupMsg('ha', err.message, true);

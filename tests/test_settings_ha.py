@@ -279,3 +279,24 @@ def test_demo_devices_can_be_turned_off(admin) -> None:
     _wait_cache()
     devices = client.get("/api/v1/device/list", headers=headers).json()
     assert len(devices) == 8 and all(d["source"] == "demo" for d in devices)
+
+
+def test_ha_sync_assigns_entities_without_manual_step(admin, ha_base) -> None:
+    """同步实体后设备管理必须立刻能看到，不再要求手工分配。
+
+    1.6.0 加了 user_device_acl，但控制台没有分配入口：同步成功、列表全空。
+    """
+    headers = admin["headers"]
+    assert client.put("/api/v1/admin/settings/devices", json={"demo_enabled": False},
+                      headers=headers).status_code == 200
+    assert client.put("/api/v1/admin/settings/ha",
+                      json={"base_url": ha_base, "token": "test-token", "enabled": True},
+                      headers=headers).status_code == 200
+    _wait_cache()
+
+    sync = client.post("/api/v1/admin/settings/ha/sync", headers=headers).json()
+    assert sync["count"] >= 1, sync
+    assert "assigned" in sync, sync          # 同步同时完成分配
+    devices = client.get("/api/v1/device/list", headers=headers).json()
+    assert devices and all(d["source"] == "ha" for d in devices)
+    assert all(d["authorized"] for d in devices)
