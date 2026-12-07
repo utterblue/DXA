@@ -130,7 +130,7 @@ services:
     environment:
       # ── 必改：令牌签名与凭证加密密钥（openssl rand -hex 32 生成，改完别再改）──
       DXA_SECRET_KEY: ""          # 留空自动生成随机密钥，建议改成 openssl rand -hex 32
-      DXA_VERSION: "1.6.0"        # 必须与 image tag 一致；v1.6.1 起可留空
+      DXA_VERSION: "1.6.0"        # 必须与 image tag 一致；后续版本起可留空
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
       DXA_CORS_ORIGINS: "*"
@@ -269,7 +269,7 @@ client\run_client.bat
 | 变量 | 默认 | 用途 |
 |---|---|---|
 | `DXA_SECRET_KEY` | 自动生成 | 令牌签名与凭证加密；未设置时自动生成随机值存入 `data/secret.key`。**改了就要求所有账号重新登录** |
-| `DXA_VERSION` | `1.6.0` | 版本号；必须与 image tag 一致，v1.6.1 起可留空 |
+| `DXA_VERSION` | `1.6.0` | 版本号；必须与 image tag 一致，后续版本起可留空 |
 | `DXA_TOKEN_TTL` | `7200` | 登录令牌有效期（秒） |
 | `DXA_ADMIN_USER` | `admin` | 运维接口管理员账号名；该名字只能在初始化（库中无账号）时注册，防止被抢注 |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，对外开放时建议收紧 |
