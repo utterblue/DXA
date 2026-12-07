@@ -5,6 +5,7 @@ import ctypes
 import io
 import math
 import os
+import queue
 import struct
 import tempfile
 import threading
@@ -57,8 +58,43 @@ def wav_duration(data: bytes) -> float:
         return 0.0
 
 
+def _input_candidates(preferred=None):
+    """按优先级生成 (设备索引, 采样率) 候选，尽量绕开坏掉的系统默认端点。"""
+    seen = set()
+    result = []
+
+    def add(index, rate):
+        key = (index, int(rate))
+        if key not in seen and 0 < rate <= 192000:
+            seen.add(key)
+            result.append((index, int(rate)))
+
+    if preferred is not None:
+        add(preferred, SAMPLE_RATE)
+    # 优先 WASAPI / DirectSound，绕开 MME 的 44.1kHz 假采样率
+    if sd is not None:
+        try:
+            devices = sd.query_devices()
+            hostapis = sd.query_hostapis()
+            for index, dev in enumerate(devices):
+                if dev.get("max_input_channels", 0) <= 0:
+                    continue
+                api = hostapis[dev["hostapi"]]["name"] if dev["hostapi"] < len(hostapis) else ""
+                if "WASAPI" in api or "DirectSound" in api:
+                    add(index, dev.get("default_samplerate") or SAMPLE_RATE)
+            add(None, SAMPLE_RATE)
+            for index, dev in enumerate(devices):
+                if dev.get("max_input_channels", 0) > 0:
+                    add(index, dev.get("default_samplerate") or SAMPLE_RATE)
+        except Exception:  # noqa: BLE001
+            add(None, SAMPLE_RATE)
+    else:
+        add(None, SAMPLE_RATE)
+    return result
+
+
 class Recorder:
-    """按住说话或点击说话：静音自动结束 + 录音超时保护。"""
+    """录音器：callback + 队列模式，彻底避免阻塞 read() 导致的界面卡死。"""
 
     def __init__(self) -> None:
         self._thread: Optional[threading.Thread] = None
@@ -67,6 +103,10 @@ class Recorder:
         self._result: Optional[bytes] = None
         self._error: str = ""
         self._level_cb: Optional[Callable[[float], None]] = None
+        self._stream = None
+        self._epoch = 0
+        self._device = None
+        self._open_timeout = 1.5
 
     @property
     def available(self) -> bool:
@@ -79,10 +119,50 @@ class Recorder:
     def set_level_callback(self, callback: Optional[Callable[[float], None]]) -> None:
         self._level_cb = callback
 
+    def open(self, callback, device=None, open_timeout: float = 1.5):
+        """探测首个能真正送出数据的 (stream, rate, index)，失败抛异常。"""
+        if sd is None:
+            raise RuntimeError("未安装 sounddevice，无法使用麦克风")
+        self._device = device
+        self._open_timeout = open_timeout
+        deadline = time.time() + open_timeout
+        errors = []
+        for index, rate in _input_candidates(device):
+            if self._stop.is_set() or time.time() >= deadline:
+                break
+            stream = None
+            try:
+                first = threading.Event()
+
+                def cb(indata, frames, time_info, status):  # noqa: ANN001
+                    callback(bytes(indata))
+                    first.set()
+
+                kwargs = dict(samplerate=rate, blocksize=BLOCK, channels=1,
+                              dtype="int16", callback=cb)
+                if index is not None:
+                    kwargs["device"] = index
+                stream = sd.RawInputStream(**kwargs)
+                if first.wait(max(0.05, min(0.4, deadline - time.time()))):
+                    return stream, rate, index
+                errors.append("设备 %s @ %dHz 无数据" % (index, rate))
+                stream.close()
+            except Exception as exc:  # noqa: BLE001
+                errors.append("设备 %s @ %dHz：%s" % (index, rate, str(exc)[:80]))
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        if self._stop.is_set():
+            raise RuntimeError("录音已取消")
+        raise RuntimeError("没有可用的麦克风输入。已尝试：" + "；".join(errors[:4]))
+
     def start(self, on_done: Callable[[Optional[bytes], str], None],
               max_seconds: float = 15.0, silence_ms: int = 800,
               min_seconds: float = 0.4, auto_stop: bool = True,
-              sensitivity: float = 1.0) -> bool:
+              sensitivity: float = 1.0, device=None,
+              open_timeout: float = 1.5) -> bool:
         if self._active:
             return False
         if sd is None:
@@ -92,6 +172,7 @@ class Recorder:
         self._result = None
         self._error = ""
         self._active = True
+        epoch = self._epoch
 
         def worker() -> None:
             frames: list[bytes] = []
@@ -100,12 +181,28 @@ class Recorder:
             silence_blocks = 0
             silence_limit = max(1, int(silence_ms / 50))
             started_at = time.time()
+            stream = None
+            sample_rate = SAMPLE_RATE
+            audio_queue: "queue.Queue[bytes]" = queue.Queue()
+
+            def collect(pcm: bytes) -> None:
+                audio_queue.put(pcm)
+
             try:
-                with sd.RawInputStream(samplerate=SAMPLE_RATE, blocksize=BLOCK,
-                                       channels=1, dtype="int16") as stream:
+                stream, sample_rate, _index = self.open(collect, device, open_timeout)
+                self._stream = stream
+                last_data_at = time.time()
+                with stream:
                     while not self._stop.is_set():
-                        data, _overflow = stream.read(BLOCK)
-                        pcm = bytes(data)
+                        try:
+                            pcm = audio_queue.get(timeout=0.1)
+                        except queue.Empty:
+                            # 设备长时间不送数据：主动退出，绝不无限等待
+                            if time.time() - last_data_at > 2.0:
+                                self._error = "麦克风已停止传输数据，请检查蓝牙耳机或换用其他麦克风"
+                                break
+                            continue
+                        last_data_at = time.time()
                         frames.append(pcm)
                         level = rms_of(pcm)
                         elapsed = time.time() - started_at
@@ -134,26 +231,49 @@ class Recorder:
                         if elapsed >= max_seconds:
                             break
             except Exception as exc:  # noqa: BLE001
-                self._error = f"录音失败：{exc}"
+                if not self._stop.is_set():
+                    self._error = f"录音失败：{exc}"
             finally:
+                self._stream = None
                 self._active = False
+                if stream is not None:
+                    try:
+                        stream.abort()
+                    except Exception:  # noqa: BLE001
+                        pass
                 pcm = b"".join(frames)
-                duration = len(pcm) / 2 / SAMPLE_RATE
+                duration = len(pcm) / 2 / sample_rate
+                if epoch != self._epoch:
+                    return
                 if self._error:
                     on_done(None, self._error)
+                elif duration < 0.25 and self._stop.is_set():
+                    on_done(None, "录音已停止（未捕获到音频）")
                 elif duration < 0.25:
                     on_done(None, "录音时间太短，请再试一次")
-                elif not speech_started and auto_stop:
+                elif not speech_started and auto_stop and not self._stop.is_set():
                     on_done(None, "没有检测到说话声，请靠近麦克风再说一次")
                 else:
-                    on_done(wav_from_pcm(pcm), "")
+                    on_done(wav_from_pcm(pcm, sample_rate), "")
 
         self._thread = threading.Thread(target=worker, daemon=True)
         self._thread.start()
         return True
 
     def stop(self) -> None:
+        """立即打断并置停止标记，确保回调能回到界面线程。"""
         self._stop.set()
+        stream = self._stream
+        if stream is not None:
+            try:
+                stream.abort()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def cancel(self) -> None:
+        """作废当前会话：即使底层线程卡住，也不让它回调覆盖新状态。"""
+        self._epoch += 1
+        self.stop()
 
 
 # --------------------------------------------------------------------------
