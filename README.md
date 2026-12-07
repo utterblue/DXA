@@ -16,6 +16,9 @@ Docker 服务端负责鉴权、意图识别、天气时间提醒等工具调用�
 > 第三方密钥用 AES-GCM 加密落库，如需换主密钥请同时设置 `DXA_CREDENTIAL_PREVIOUS_KEYS` 以解密历史数据；
 > Home Assistant 实体同步后需在 Web 控制台「系统运维 → 用户设备」显式分配，其他用户看不到未分配的实体；
 > 短信开发模式仅限本机联调，公网请接入真实网关并保持 `DXA_SMS_ALLOW_UNKNOWN=0`。
+> **从 v1.5.x 升级到 v1.6.0**：镜像改为非 root（UID `10001`）运行，升级前需
+> `sudo chown -R 10001:10001 ./data`，否则会报 `attempt to write a readonly database`；
+> `deploy/fnos/nas_deploy.py` 已自动处理这一步。
 > tag `v*` 推送后，GitHub Actions 会自动构建并推送多架构镜像到 Docker Hub（需在仓库 Secret 中配置
 > `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`）。
 
@@ -127,7 +130,7 @@ services:
     environment:
       # ── 必改：令牌签名与凭证加密密钥（openssl rand -hex 32 生成，改完别再改）──
       DXA_SECRET_KEY: ""          # 留空自动生成随机密钥，建议改成 openssl rand -hex 32
-      DXA_VERSION: "1.6.0"
+      DXA_VERSION: ""             # 留空使用镜像内置版本，换 tag 无需修改
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
       DXA_CORS_ORIGINS: "*"
@@ -266,7 +269,7 @@ client\run_client.bat
 | 变量 | 默认 | 用途 |
 |---|---|---|
 | `DXA_SECRET_KEY` | 自动生成 | 令牌签名与凭证加密；未设置时自动生成随机值存入 `data/secret.key`。**改了就要求所有账号重新登录** |
-| `DXA_VERSION` | `1.6.0` | 版本号，`/healthz` 会回显 |
+| `DXA_VERSION` | 留空 | 版本号；留空使用镜像内置版本，换 tag 时无需修改 |
 | `DXA_TOKEN_TTL` | `7200` | 登录令牌有效期（秒） |
 | `DXA_ADMIN_USER` | `admin` | 运维接口管理员账号名；该名字只能在初始化（库中无账号）时注册，防止被抢注 |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，对外开放时建议收紧 |

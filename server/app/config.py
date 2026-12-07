@@ -61,7 +61,8 @@ CORS_ORIGINS = [
 ]
 CORS_ALLOW_CREDENTIALS = "*" not in CORS_ORIGINS
 
-APP_VERSION = os.getenv("DXA_VERSION", _APP_VERSION)
+# 留空或未设置时使用镜像内置版本，避免 compose 固定版本号与 image tag 不一致。
+APP_VERSION = os.getenv("DXA_VERSION") or _APP_VERSION
 ADMIN_USERNAME = os.getenv("DXA_ADMIN_USER", "admin")
 
 GEO_API = "https://geocoding-api.open-meteo.com/v1/search"

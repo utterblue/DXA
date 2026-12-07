@@ -36,7 +36,8 @@ services:
       DXA_CREDENTIAL_PREVIOUS_KEYS: ""
 
       # ── 基础配置 ─────────────────────────────────────────────────────────
-      DXA_VERSION: "1.6.0"
+      # 留空 = 使用镜像内置版本；换 image tag（含 latest）时无需再改这里。
+      DXA_VERSION: ""
       DXA_TOKEN_TTL: "7200"          # 登录令牌有效期（秒）
       DXA_ADMIN_USER: "admin"        # 运维接口管理员账号名（首个注册账号亦可视作管理员）
 

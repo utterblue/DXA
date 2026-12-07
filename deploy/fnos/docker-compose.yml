@@ -31,7 +31,8 @@ services:
       # 部署后不要再改，否则已登录账号会全部失效。
       DXA_SECRET_KEY: ""
 
-      DXA_VERSION: "1.6.0"
+      # 留空 = 使用镜像内置版本；换 image tag（含 latest）时无需再改这里。
+      DXA_VERSION: ""
       DXA_TOKEN_TTL: "7200"
       DXA_ADMIN_USER: "admin"
       DXA_CORS_ORIGINS: "*"
