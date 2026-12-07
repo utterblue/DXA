@@ -24,12 +24,18 @@ from pathlib import Path
 
 import paramiko
 
-IMAGE = "utterblueme/dxa-server:v1.6.0"
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from version import APP_VERSION  # noqa: E402
+
+IMAGE = f"utterblueme/dxa-server:v{APP_VERSION}"
 CONTAINER = "dxa-server"
 HOST_PORT = "18000"
 LOCAL_ENV = Path(__file__).with_name(".env")
 
-COMPOSE = """# 飞牛 fnOS 部署 DXA 服务端 v1.6.0（含 Web 控制台）
+COMPOSE = """# 飞牛 fnOS 部署 DXA 服务端 v{version}（含 Web 控制台）
 # 由 nas_deploy.py 于 {stamp} 生成，原文件已备份为 docker-compose.yml.bak-{stamp}
 # 自包含配置：第三方参数内联，不需要 .env；签名密钥留空，由服务端从 data/secret.key 读取。
 # 升级不会更换密钥：密钥只存在 ./data/secret.key（权限 0600，不在 Git 仓库中）。
@@ -85,7 +91,7 @@ def render_compose(env: dict, stamp: str) -> str:
     safe["DXA_SECRET_KEY"] = ""  # 放在末行，便于一眼确认 compose 中没有明文密钥
     block = "\n".join(f"      {key}: {json.dumps(value)}"
                       for key, value in safe.items())
-    return COMPOSE.format(stamp=stamp, image=IMAGE, container=CONTAINER,
+    return COMPOSE.format(stamp=stamp, version=APP_VERSION, image=IMAGE, container=CONTAINER,
                           host_port=HOST_PORT, env_block=block)
 
 
@@ -194,7 +200,7 @@ def main() -> int:
     env.setdefault("DXA_CORS_ORIGINS", "*")
 
     nas.write(compose_path, render_compose(env, stamp))
-    print("已写入 v1.6.0 compose（DXA_SECRET_KEY 留空，密钥从 data/secret.key 读取）")
+    print(f"已写入 v{APP_VERSION} compose（DXA_SECRET_KEY 留空，密钥从 data/secret.key 读取）")
     # 远端 .env 保留其它参数但移除密钥行，避免明文密钥散落；compose 不引用它
     nas.write(f"{remote}/.env", "".join(f"{k}={v}\n" for k, v in env.items() if k != "DXA_SECRET_KEY"))
 
@@ -202,7 +208,7 @@ def main() -> int:
     print("\n--- pull ---")
     pull = nas.sudo(f"docker compose -f {compose_path} --project-directory {remote} {proj} pull 2>&1 | tail -8")
     print(pull)
-    if "v1.6.0" not in pull and "Pulled" not in pull and "up to date" not in pull.lower():
+    if f"v{APP_VERSION}" not in pull and "Pulled" not in pull and "up to date" not in pull.lower():
         print("! 拉取可能失败，检查 NAS 到 Docker Hub 的网络")
 
     # v1.6.0 起镜像以非 root（UID 10001）运行。旧部署的 data 目录属主是 root，
