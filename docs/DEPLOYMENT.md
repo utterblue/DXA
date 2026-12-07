@@ -86,7 +86,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 | `DXA_TOKEN_TTL` | 7200 | 访问令牌有效期（秒） |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，生产建议改成具体域名 |
 | `DXA_DATA_DIR` | `/app/data` | 数据目录（SQLite、缓存） |
-| `DXA_VERSION` | 留空 | 版本号；留空时使用镜像内置版本，不要与 image tag 写死绑定 |
+| `DXA_VERSION` | `1.6.0` | 版本号；必须与 image tag 一致，后续版本起可留空 |
 | `DXA_ADMIN_USER` | admin | 运维接口管理员账号名（首个注册账号也视为管理员） |
 | `DXA_LLM_API_BASE/KEY/MODEL` | 空 / gpt-4o-mini | OpenAI 兼容大模型 |
 | `DXA_LLM_TIMEOUT/RETRIES` | 20 / 2 | 大模型超时与重试次数 |
@@ -172,8 +172,8 @@ sudo chmod 700 ./data
 
 `deploy/fnos/nas_deploy.py` 已自动执行这一步；手动 compose 升级时需要自己执行。
 
-版本号由镜像内置的 `version.py` 决定，compose 里的 `DXA_VERSION` 留空即可；
-改用 `latest` 或其他 tag 时不需要再同步修改环境变量。
+`DXA_VERSION` 必须与 `image` 的 tag 一致（`latest` 当前对应 `1.6.0`）。
+后续版本起镜像已支持空值回退，届时可留空或删除该行；v1.6.0 镜像填空值会导致启动失败。
 
 ## 6. 故障排查
 
