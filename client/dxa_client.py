@@ -85,7 +85,9 @@ class DxaApp:
                              self.cfg.get("token", ""), self.cfg.get("refresh_token", ""),
                              on_credentials=self._store_tokens)
         self.recorder = audio.Recorder()
-        self.wake_recorder = audio.Recorder()  # 唤醒检测专用，避免与手动录音互相 stop
+        # 唤醒采样用常驻单流：整机只开一次麦克风，避免每 3 秒开关设备
+        self.wake_listener = audio.WakeListener()
+        self.wake_energy = audio.EnergyGate()  # 自适应能量门控，稳态噪声不上传
         self.wake_gate = wake.LocalWakeGate()
         self.media = media.MediaPlayer(self.cfg.get("volume", 60), on_change=self._on_media_change)
         self.local_devices: dict[str, dict] = dict(store.cached_device_map(self.cfg))
@@ -590,6 +592,8 @@ class DxaApp:
             self._sync_media_dir()
         if self.cfg.get("wake_enabled") and hasattr(self, "_selected_device"):
             self._start_wake_loop()
+        else:
+            self._stop_wake_loop()
         self.account_label.configure(text=self._account_text())
 
     def toggle_topmost(self) -> None:
@@ -1193,81 +1197,75 @@ class DxaApp:
             self.hotkey_ok = False
 
     WAKE_ACKS = ("我在", "诶", "在呢")
+    WAKE_CHUNK_SECONDS = 3.0
 
     def _start_wake_loop(self) -> None:
-        if self._wake_running or not self.cfg.get("wake_enabled"):
+        """启动常驻唤醒监听：整机只打开一次麦克风，按 3 秒切块做唤醒判定。
+
+        旧实现每轮都开/关一次设备（约 1200 次/小时），会让内核态音频驱动
+        长期处于过渡态；常驻单流把开关次数降到个位数级别。
+        """
+        if not self.cfg.get("wake_enabled") or not self.cfg.get("token"):
             return
-        self._wake_running = True
-
-        def worker() -> None:
-            while self._wake_running:
-                if not self.cfg.get("wake_enabled") or not self.cfg.get("token"):
-                    time.sleep(1.5)
-                    continue
-                # 正在聆听、播报或麦克风被占用时不做唤醒检测，避免把自己的回声当成唤醒词
-                if self.listening or self.speaking or self.wake_recorder.active:
-                    time.sleep(0.4)
-                    continue
-                if self._wake_paused:
-                    if time.time() < self._wake_pause_until:
-                        time.sleep(0.4)
-                        continue
-                    self._wake_paused = False
-                word = self.cfg.get("wake_word", "小爱同学")
-                chunk = self._capture_chunk(3.0)
-                if not chunk:
-                    continue
-                if self.cfg.get("wake_local_gate", True):
-                    # False=本地判定无需上传；None=无本地模型，回退云端检测
-                    if self.wake_gate.detect(chunk) is False:
-                        continue
-                try:
-                    result = self.api.wake_check(word, chunk)
-                except ApiError:
-                    time.sleep(5)
-                    continue
-                if result.get("matched"):
-                    heard = result.get("text", word)
-                    command = result.get("command", "")
-                    self.post(lambda h=heard, c=command: self._on_wake_hit(h, c))
-                time.sleep(0.4)
-
-        self._wake_thread = threading.Thread(target=worker, daemon=True)
-        self._wake_thread.start()
-
-    def _capture_chunk(self, seconds: float) -> bytes | None:
-        if not self.wake_recorder.available or self.listening or self.wake_recorder.active:
-            return None
-        epoch = self._mic_epoch
-        holder: dict[str, bytes | None] = {"data": None}
-        done = threading.Event()
-
-        def callback(wav, _error) -> None:
-            holder["data"] = wav
-            done.set()
-
-        started = self.wake_recorder.start(callback, max_seconds=seconds, silence_ms=10_000,
-                                           min_seconds=0.1, auto_stop=False,
-                                           device=self.cfg.get("input_device"),
-                                           open_timeout=4.0)
+        if not self.wake_listener.available or self.wake_listener.active:
+            return
+        started = self.wake_listener.start(
+            self._on_wake_chunk,
+            chunk_seconds=self.WAKE_CHUNK_SECONDS,
+            device=self.cfg.get("input_device"),
+            open_timeout=6.0,
+            on_state=self._on_wake_state)
         if not started:
-            return None
-        done.wait(seconds + 2)
-        self.wake_recorder.cancel()
-        if epoch != self._mic_epoch:
-            return None
-        return holder["data"]
+            self._set_status("无法启动唤醒监听", "#d97706")
 
-    def _wait_mic_free(self, timeout: float = 1.5) -> bool:
+    def _on_wake_chunk(self, pcm: bytes, rate: int) -> None:
+        """唤醒采样块回调（在采样线程里）：静音与自播片段一律不上传。"""
+        if not self.cfg.get("wake_enabled") or not self.cfg.get("token"):
+            return
+        if self.listening or self.speaking:
+            return  # 自己在说话/播报时丢掉，避免把自己的回声当成唤醒词
+        if self._wake_paused and time.time() < self._wake_pause_until:
+            return
+        if not self.wake_energy.accept(pcm):
+            return  # 静音/稳态噪声直接丢，省流量也省服务端算力
+        wav = audio.wav_from_pcm(pcm, rate)
+        if self.cfg.get("wake_local_gate", True):
+            # False=本地判定无需上传；None=无本地模型，回退云端检测
+            if self.wake_gate.detect(wav) is False:
+                return
+        try:
+            result = self.api.wake_check(self.cfg.get("wake_word", "小爱同学"), wav)
+        except ApiError:
+            return
+        except Exception:  # noqa: BLE001 - 唤醒失败不能影响主流程
+            return
+        if result.get("matched"):
+            heard = result.get("text", "")
+            command = result.get("command", "")
+            self.post(lambda h=heard, c=command: self._on_wake_hit(h, c))
+
+    def _on_wake_state(self, paused: bool, message: str) -> None:
+        """采样器状态变化：锁屏让路 / 设备异常时如实告诉用户。"""
+        if paused and message:
+            self.post(lambda m=message: self._set_status(m, "#64748b"))
+        elif not paused:
+            self.post(lambda: self._set_status("就绪"))
+
+    def _wait_mic_free(self, timeout: float = 3.0) -> bool:
         """切换为手动聆听时，先让唤醒采样释放麦克风。"""
-        if not self.wake_recorder.active:
+        if not self.wake_listener.active:
             return True
         self._mic_epoch += 1
-        self.wake_recorder.cancel()
-        started = time.time()
-        while self.wake_recorder.active and time.time() - started < timeout:
-            time.sleep(0.05)
-        return not self.wake_recorder.active
+        self.wake_listener.stop(timeout=timeout)
+        return not self.wake_listener.active
+
+    def _stop_wake_loop(self) -> None:
+        """关掉唤醒监听（关闭开关、退出程序或换设备时调用）。"""
+        self._wake_running = False
+        try:
+            self.wake_listener.stop()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_wake_hit(self, heard: str, command: str = "") -> None:
         if self.listening or self.speaking:
@@ -1324,6 +1322,7 @@ class DxaApp:
 
     def _resume_wake(self) -> None:
         self._wake_paused = False
+        self._start_wake_loop()  # 手动录音/播报期间释放过麦克风，这里重新常驻
 
     # ------------------------------------------------------------------
     # 托盘与退出
@@ -1375,9 +1374,9 @@ class DxaApp:
         self._wake_running = False
         try:
             self.recorder.cancel()
-            self.wake_recorder.cancel()
         except Exception:  # noqa: BLE001
             pass
+        self._stop_wake_loop()
         self.media.stop()
         if hasattr(self, "_tts_player"):
             self._tts_player.cleanup()

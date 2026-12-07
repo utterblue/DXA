@@ -21,5 +21,8 @@ dist/
 *.spec
 # 客户端打包配置需要入库，供其他机器/CI 复现构建
 !DXA-Client.spec
+# 本机签名证书由 tools/sign_local.ps1 自动生成，不入库
+tools/dxa-local-signer.cer
+
 # 本地发布产物：客户端 exe/zip 走 GitHub Release，不进 Git
 output/

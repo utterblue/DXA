@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,9 +40,10 @@ UPLOAD_API = "https://uploads.github.com"
 README_TEMPLATE = """DXA Windows 客户端 v{version}
 ================================
 
-1. 解压本压缩包到任意目录（建议不要放在 C:\\Program Files，避免权限问题）。
-2. 双击 DXA-Client.exe 启动。首次运行如出现「Windows 已保护你的电脑」，
-   点「更多信息」→「仍要运行」。
+1. 解压到固定目录，例如 C:\\Apps\\DXA（不要放 C:\\Program Files，也不要长期留在「下载」文件夹）。
+2. 双击 DXA-Client.exe 启动。
+   若出现「Windows 已保护你的电脑」（Microsoft Defender SmartScreen 对未签名程序的提示）：
+   点「更多信息」→「仍要运行」即可；想以后不再提示，见项目 README 的「消除 SmartScreen 提示」。
 3. 在登录页填写服务端地址（例如 http://192.168.1.10:8000）、账号与密码。
    没有账号时点「注册」，密码需输入两次。
 4. 首次登录会引导配置：所在城市（省 → 市 → 县区，可输入拼音或首字母搜索）、
@@ -50,7 +52,7 @@ README_TEMPLATE = """DXA Windows 客户端 v{version}
 
 说明：
 - 语音识别依赖服务端配置（Web 控制台「系统配置 → 语音识别」），未配置时可用文字输入。
-- 语音合成开箱即用（服务端内置免费 Edge 语音）。
+- 语音合成开箱即用（服务端内置免费 Edge 语音）。麦克风打不开时用「设置 → 麦克风自检」排查。
 - 配置保存在 %USERPROFILE%\\.dxa\\client.json，删除该文件可恢复初始状态。
 
 版本：v{version}    构建时间：{built}
@@ -146,7 +148,6 @@ def build_client(version: str) -> Path:
 
 
 def package(exe: Path, version: str) -> Path:
-    import time
     out_dir = ROOT / "output" / "release"
     out_dir.mkdir(parents=True, exist_ok=True)
     note = out_dir / "使用说明.txt"
