@@ -86,7 +86,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 | `DXA_TOKEN_TTL` | 7200 | 访问令牌有效期（秒） |
 | `DXA_CORS_ORIGINS` | `*` | 允许的跨域来源，生产建议改成具体域名 |
 | `DXA_DATA_DIR` | `/app/data` | 数据目录（SQLite、缓存） |
-| `DXA_VERSION` | 1.6.0 | 健康检查与能力接口返回的版本号 |
+| `DXA_VERSION` | 留空 | 版本号；留空时使用镜像内置版本，不要与 image tag 写死绑定 |
 | `DXA_ADMIN_USER` | admin | 运维接口管理员账号名（首个注册账号也视为管理员） |
 | `DXA_LLM_API_BASE/KEY/MODEL` | 空 / gpt-4o-mini | OpenAI 兼容大模型 |
 | `DXA_LLM_TIMEOUT/RETRIES` | 20 / 2 | 大模型超时与重试次数 |
@@ -160,6 +160,20 @@ docker compose up -d --force-recreate
 ```
 
 SQLite 表结构变更通过 `db.py` 中的幂等迁移自动补齐列，不会删除已有数据。
+
+**从 v1.5.x 升级到 v1.6.0（重要）**：v1.6.0 镜像改为非 root 用户（UID `10001`）运行，
+旧的 `data` 目录属主是 root，直接升级会启动失败并报
+`sqlite3.OperationalError: attempt to write a readonly database`。升级前先调整属主：
+
+```bash
+sudo chown -R 10001:10001 ./data
+sudo chmod 700 ./data
+```
+
+`deploy/fnos/nas_deploy.py` 已自动执行这一步；手动 compose 升级时需要自己执行。
+
+版本号由镜像内置的 `version.py` 决定，compose 里的 `DXA_VERSION` 留空即可；
+改用 `latest` 或其他 tag 时不需要再同步修改环境变量。
 
 ## 6. 故障排查
 

@@ -188,7 +188,8 @@ def main() -> int:
     remote_env.pop("DXA_SECRET_KEY", None)
     for key, value in remote_env.items():
         env.setdefault(key, value)
-    env["DXA_VERSION"] = "1.6.0"
+    # 版本号由镜像内置 version.py 决定；compose 不再固定，避免 latest 部署时回显旧版本。
+    env.pop("DXA_VERSION", None)
     env.setdefault("DXA_TOKEN_TTL", "7200")
     env.setdefault("DXA_CORS_ORIGINS", "*")
 
@@ -203,6 +204,15 @@ def main() -> int:
     print(pull)
     if "v1.6.0" not in pull and "Pulled" not in pull and "up to date" not in pull.lower():
         print("! 拉取可能失败，检查 NAS 到 Docker Hub 的网络")
+
+    # v1.6.0 起镜像以非 root（UID 10001）运行。旧部署的 data 目录属主是 root，
+    # 不调整会导致 SQLite 无法写（attempt to write a readonly database）。
+    print("\n--- data 权限（非 root 运行）---")
+    print(nas.sudo(
+        f"chown -R 10001:10001 {remote}/data 2>/dev/null; "
+        f"chmod 700 {remote}/data 2>/dev/null; ls -lan {remote}/data | head -3"
+    ))
+
     print("\n--- up ---")
     print(nas.sudo(f"docker compose -f {compose_path} --project-directory {remote} {proj} up -d --force-recreate 2>&1 | tail -10"))
 
