@@ -251,7 +251,8 @@ docker build -t dxa-server:local ./server
 4. 首次登录会引导配置：所在城市（省/市/县区，可拼音搜索）、常用地点、语言、音色、唤醒词、快捷键。
 5. 之后点麦克风按钮或按快捷键说话；关闭窗口会缩到托盘，托盘菜单可显示/退出。
 
-校验值（v1.6.0）：`DXA-Client.exe` MD5 `83a41bab375dd1ca56c3c07398d8e014`，压缩包约 19 MB。
+校验值（v1.6.0）：压缩包 `DXA-Windows-Client-v1.6.0.zip` SHA-256
+`2fa25ecebcce13da2d908794cd7015e529fd200bb82b4a54000fe09d5d97ff70`，约 28 MB。
 
 源码运行客户端（需 Python 3.10+，图形桌面）：
 
