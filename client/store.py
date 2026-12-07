@@ -36,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "music_dir": "",
     "volume": 60,
     "conversation_id": "",
+    "input_device": None,  # 可选：指定录音设备索引；None 表示自动探测可用端点
 }
 
 _save_failures = 0

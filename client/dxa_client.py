@@ -80,6 +80,7 @@ class DxaApp:
                              self.cfg.get("token", ""), self.cfg.get("refresh_token", ""),
                              on_credentials=self._store_tokens)
         self.recorder = audio.Recorder()
+        self.wake_recorder = audio.Recorder()  # 唤醒检测专用，避免与手动录音互相 stop
         self.media = media.MediaPlayer(self.cfg.get("volume", 60), on_change=self._on_media_change)
         self.local_devices: dict[str, dict] = dict(store.cached_device_map(self.cfg))
         self.history: list[dict] = []
@@ -87,6 +88,7 @@ class DxaApp:
         self.last_answer = ""
         self.last_log_id = ""
         self.listening = False
+        self._listen_epoch = 0
         self.speaking = False
         self.tray_icon = None
         self._quitting = False
@@ -692,8 +694,11 @@ class DxaApp:
     # ------------------------------------------------------------------
     def toggle_listening(self) -> None:
         if self.listening:
-            self.recorder.stop()
+            epoch = self._listen_epoch
             self._set_status("正在结束录音…")
+            self.recorder.stop()
+            # 看门狗：1.5 秒内回调未回来则强制恢复界面，绝不永久卡住
+            self.root.after(1500, lambda: self._check_stop_watchdog(epoch))
             return
         if self.speaking:
             self.stop_speaking()
@@ -706,14 +711,26 @@ class DxaApp:
         if not self._wait_mic_free():
             self._set_status("麦克风正被唤醒检测占用，请稍后再试", "#d97706")
             return
+        self._listen_epoch += 1
         self.listening = True
         self.mic_btn.configure(text="■", bg="#dc2626", fg="white")
-        self._set_status("正在聆听…说完会自动结束", "#dc2626")
+        self._set_status("正在准备麦克风…", "#d97706")
         started = self.recorder.start(self._on_record_done, max_seconds=15,
-                                      silence_ms=800, auto_stop=True)
+                                      silence_ms=800, auto_stop=True,
+                                      device=self.cfg.get("input_device"),
+                                      open_timeout=1.5)
         if not started:
             self.listening = False
             self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
+
+    def _check_stop_watchdog(self, epoch: int) -> None:
+        """停止后回调未回来则强制复位界面，并记录一次诊断状态。"""
+        if epoch != self._listen_epoch or not self.listening:
+            return
+        self.recorder.cancel()
+        self.listening = False
+        self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
+        self._set_status("录音已终止（设备无响应），请再试一次或换用其他麦克风", "#d97706")
 
     def _on_level(self, level: float) -> None:
         bar = "▁▂▃▄▅▆▇"[:1 + int(level * 6)]
@@ -722,6 +739,7 @@ class DxaApp:
     def _on_record_done(self, wav: bytes | None, error: str) -> None:
         def finish() -> None:
             self.listening = False
+            self._listen_epoch += 1
             self.mic_btn.configure(text="🎤", bg="#f8fafc", fg="#000000")
             if not wav:
                 self._set_status(error or "没有录到声音", "#d97706")
@@ -1435,7 +1453,7 @@ class DxaApp:
                     time.sleep(1.5)
                     continue
                 # 正在聆听、播报或麦克风被占用时不做唤醒检测，避免把自己的回声当成唤醒词
-                if self.listening or self.speaking or self.recorder.active:
+                if self.listening or self.speaking or self.wake_recorder.active:
                     time.sleep(0.4)
                     continue
                 if self._wake_paused:
@@ -1462,7 +1480,7 @@ class DxaApp:
         self._wake_thread.start()
 
     def _capture_chunk(self, seconds: float) -> bytes | None:
-        if not self.recorder.available or self.listening or self.recorder.active:
+        if not self.wake_recorder.available or self.listening or self.wake_recorder.active:
             return None
         epoch = self._mic_epoch
         holder: dict[str, bytes | None] = {"data": None}
@@ -1472,26 +1490,28 @@ class DxaApp:
             holder["data"] = wav
             done.set()
 
-        started = self.recorder.start(callback, max_seconds=seconds, silence_ms=10_000,
-                                      min_seconds=0.1, auto_stop=False)
+        started = self.wake_recorder.start(callback, max_seconds=seconds, silence_ms=10_000,
+                                           min_seconds=0.1, auto_stop=False,
+                                           device=self.cfg.get("input_device"),
+                                           open_timeout=1.0)
         if not started:
             return None
-        done.wait(seconds + 1)
-        self.recorder.stop()
+        done.wait(seconds + 2)
+        self.wake_recorder.cancel()
         if epoch != self._mic_epoch:
             return None
         return holder["data"]
 
-    def _wait_mic_free(self, timeout: float = 0.8) -> bool:
+    def _wait_mic_free(self, timeout: float = 1.5) -> bool:
         """切换为手动聆听时，先让唤醒采样释放麦克风。"""
-        if not self.recorder.active:
+        if not self.wake_recorder.active:
             return True
         self._mic_epoch += 1
-        self.recorder.stop()
+        self.wake_recorder.cancel()
         started = time.time()
-        while self.recorder.active and time.time() - started < timeout:
+        while self.wake_recorder.active and time.time() - started < timeout:
             time.sleep(0.05)
-        return not self.recorder.active
+        return not self.wake_recorder.active
 
     def _on_wake_hit(self, heard: str, command: str = "") -> None:
         if self.listening or self.speaking:
@@ -1598,7 +1618,8 @@ class DxaApp:
         self._quitting = True
         self._wake_running = False
         try:
-            self.recorder.stop()
+            self.recorder.cancel()
+            self.wake_recorder.cancel()
         except Exception:  # noqa: BLE001
             pass
         self.media.stop()
